@@ -37,6 +37,12 @@ app:
     interval-ms: 1000
     stale-after-ms: 5000
 
+  # V3: the events of one transfer always run on the same bus thread.
+  choreography:
+    event-bus:
+      threads: 16
+      shutdown-timeout-ms: 5000
+
   web:
     variant: V1
 
