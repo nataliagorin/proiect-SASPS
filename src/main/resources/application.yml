@@ -39,6 +39,8 @@ app:
 
   # V3: the events of one transfer always run on the same bus thread.
   choreography:
+    # Safety net only: a transfer whose final event never arrives is reported as awaiting recovery.
+    result-timeout-ms: 5000
     event-bus:
       threads: 16
       shutdown-timeout-ms: 5000
