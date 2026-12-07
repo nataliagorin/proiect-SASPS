@@ -40,6 +40,15 @@ app:
   web:
     variant: V1
 
+  # V4: off so that it does not race the V1 RecoveryJob.
+  twophase:
+    # Fails a lock wait instead of waiting forever: opposite transfers can deadlock across the two databases.
+    lock-timeout-ms: 2000
+    recovery:
+      enabled: false
+      interval-ms: 1000
+      stale-after-ms: 5000
+
 # Swagger UI: http://localhost:8080/ redirects to the UI; the OpenAPI spec is at /v3/api-docs.
 springdoc:
   swagger-ui:

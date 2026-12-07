@@ -36,14 +36,22 @@ final class TransferSql {
     }
 
     static long debitAndRecordPending(JdbcClient jdbc, TransferRequest request) {
-        long id = insert(jdbc, request, TransferStatus.PENDING)
+        long id = insert(jdbc, request, TransferStatus.PENDING, false)
+                .orElseThrow(() -> new DuplicateTransferException(request.idempotencyKey()));
+        AccountSql.debit(jdbc, request.fromAccountId(), request.amount());
+        return id;
+    }
+
+    // Two-phase commit: the source row is final as soon as it commits, so it is written COMPLETED.
+    static long debitAndRecordCompleted(JdbcClient jdbc, TransferRequest request) {
+        long id = insert(jdbc, request, TransferStatus.COMPLETED, true)
                 .orElseThrow(() -> new DuplicateTransferException(request.idempotencyKey()));
         AccountSql.debit(jdbc, request.fromAccountId(), request.amount());
         return id;
     }
 
     static boolean creditOnce(JdbcClient jdbc, TransferRequest request) {
-        if (insert(jdbc, request, TransferStatus.COMPLETED).isEmpty()) {
+        if (insert(jdbc, request, TransferStatus.COMPLETED, false).isEmpty()) {
             return false;
         }
         AccountSql.credit(jdbc, request.toAccountId(), request.amount());
@@ -102,15 +110,17 @@ final class TransferSql {
     }
 
     // The unique key makes a second insert a no-op, so concurrent duplicates cannot both pass.
-    private static Optional<Long> insert(JdbcClient jdbc, TransferRequest request, TransferStatus status) {
-        return jdbc.sql("INSERT INTO transfer (idempotency_key, from_account, to_account, amount, status) "
-                        + "VALUES (:key, :from, :to, :amount, :status) "
+    private static Optional<Long> insert(
+            JdbcClient jdbc, TransferRequest request, TransferStatus status, boolean finalized) {
+        return jdbc.sql("INSERT INTO transfer (idempotency_key, from_account, to_account, amount, status, finalized_at) "
+                        + "VALUES (:key, :from, :to, :amount, :status, CASE WHEN :finalized THEN clock_timestamp() END) "
                         + "ON CONFLICT (idempotency_key) DO NOTHING RETURNING id")
                 .param("key", request.idempotencyKey())
                 .param("from", request.fromAccountId())
                 .param("to", request.toAccountId())
                 .param("amount", request.amount())
                 .param("status", status.name())
+                .param("finalized", finalized)
                 .query(Long.class)
                 .optional();
     }
