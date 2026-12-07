@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import ro.saga.transfer.bank.AccountNotFoundException;
 import ro.saga.transfer.bank.Banks;
 import ro.saga.transfer.bank.TransferRecord;
 import ro.saga.transfer.common.Bank;
@@ -19,10 +20,12 @@ import ro.saga.transfer.common.TransferOutcome;
 import ro.saga.transfer.common.TransferRequest;
 import ro.saga.transfer.common.TransferResult;
 import ro.saga.transfer.common.TransferService;
+import ro.saga.transfer.common.TransferStatus;
 import ro.saga.transfer.observability.TransferMetrics;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 @RestController
 @RequestMapping("/transfers")
@@ -79,7 +82,13 @@ public class TransferController {
         }
 
         TransferService timedService = metrics.timed(activeVariantName, service);
-        TransferResult result = timedService.transfer(request);
+        TransferResult result;
+        try {
+            result = timedService.transfer(request);
+        } catch (AccountNotFoundException e) {
+            // Thrown by the debit, which rolls back, so nothing was written.
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("error", e.getMessage()));
+        }
 
         HttpStatus status = switch (result.outcome()) {
             case COMPLETED -> HttpStatus.OK;
@@ -97,13 +106,20 @@ public class TransferController {
             return ResponseEntity.badRequest().build();
         }
 
-        // Search for transfer by idempotency key across Alpha Bank first, then Beta Bank
-        Optional<TransferRecord> record = banks.of(Bank.ALPHA).findTransfer(idempotencyKey);
-        if (record.isEmpty()) {
-            record = banks.of(Bank.BETA).findTransfer(idempotencyKey);
+        List<TransferRecord> rows = Arrays.stream(Bank.values())
+                .flatMap(bank -> banks.of(bank).findTransfer(idempotencyKey).stream())
+                .toList();
+        if (rows.isEmpty()) {
+            return ResponseEntity.notFound().build();
         }
+        return ResponseEntity.ok(rows.stream()
+                .filter(TransferController::isSourceRow)
+                .findFirst()
+                .orElse(rows.getFirst()));
+    }
 
-        return record.map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+    // Only the source bank's row is ever PENDING or finalized (docs/data-model.md).
+    private static boolean isSourceRow(TransferRecord row) {
+        return row.status() == TransferStatus.PENDING || row.finalizedAt() != null;
     }
 }
