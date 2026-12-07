@@ -71,8 +71,14 @@ public class LedgerService {
     }
 
     public void resetData() {
-        for (BankAccess bank : banks.values()) {
+        for (Map.Entry<Bank, BankAccess> entry : banks.entrySet()) {
+            BankAccess bank = entry.getValue();
+            // Leftover prepared transactions would keep their locks and block the reset below.
+            PreparedSql.listPrepared(bank.jdbc(), "").forEach(gid -> PreparedSql.rollbackPrepared(bank.jdbc(), gid));
             bank.transaction().executeWithoutResult(status -> {
+                if (entry.getKey() == Bank.ALPHA) {
+                    bank.jdbc().sql("TRUNCATE TABLE twophase_decision").update();
+                }
                 bank.jdbc().sql("TRUNCATE TABLE transfer RESTART IDENTITY").update();
                 bank.jdbc().sql("UPDATE account SET balance = :balance")
                         .param("balance", INITIAL_BALANCE)

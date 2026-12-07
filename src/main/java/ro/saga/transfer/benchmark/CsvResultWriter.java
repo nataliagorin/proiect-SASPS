@@ -22,7 +22,8 @@ public final class CsvResultWriter {
             "money_before", "money_after", "money_lost",
             "inflight_mean_ms", "inflight_p95_ms", "inflight_max_money",
             "latency_mean_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms",
-            "duration_s", "throughput_tps");
+            "duration_s", "throughput_tps",
+            "lock_hold_mean_ms", "lock_hold_p95_ms");
 
     private final Path file;
 
@@ -62,7 +63,9 @@ public final class CsvResultWriter {
                         number(r.inflightMeanMs(), 3), number(r.inflightP95Ms(), 3), money(r.inflightMaxMoney()),
                         number(r.latencyMeanMs(), 3), number(r.latencyP50Ms(), 3), number(r.latencyP95Ms(), 3),
                         number(r.latencyP99Ms(), 3),
-                        number(r.durationS(), 3), number(r.throughputTps(), 2))
+                        number(r.durationS(), 3), number(r.throughputTps(), 2),
+                        // Lock hold time of V4; empty until the benchmark measures it.
+                        "", "")
                 .map(CsvResultWriter::cell)
                 .collect(Collectors.joining(","));
     }

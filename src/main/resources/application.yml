@@ -40,6 +40,11 @@ app:
   web:
     variant: V1
 
+  # V4: off so that it does not race the V1 RecoveryJob.
+  twophase:
+    recovery:
+      enabled: false
+
 # Swagger UI: http://localhost:8080/ redirects to the UI; the OpenAPI spec is at /v3/api-docs.
 springdoc:
   swagger-ui:
