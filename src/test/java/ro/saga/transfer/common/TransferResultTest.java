@@ -36,6 +36,12 @@ class TransferResultTest {
     }
 
     @Test
+    void rejectedFraudBeforeCommitHasNoRow() {
+        assertResult(TransferResult.rejectedFraudBeforeCommit(), null,
+                TransferOutcome.REJECTED_FRAUD, TransferStatus.FAILED);
+    }
+
+    @Test
     void compensatedKeepsTheReason() {
         TransferResult result = TransferResult.compensated(7, "Beta Bank unavailable");
 

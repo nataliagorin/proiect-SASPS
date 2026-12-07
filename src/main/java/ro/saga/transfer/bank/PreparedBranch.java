@@ -7,6 +7,7 @@ import ro.saga.transfer.common.TransferRequest;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 
 /**
  * One bank's side of a two-phase commit: a local transaction kept open until {@link #prepare()}.
@@ -34,6 +35,15 @@ public final class PreparedBranch implements AutoCloseable {
 
     public String gid() {
         return gid;
+    }
+
+    /**
+     * Fails a lock wait after {@code timeout} instead of waiting forever. Two-phase transfers in opposite
+     * directions can deadlock across the two databases, which PostgreSQL cannot detect.
+     */
+    public void lockTimeout(Duration timeout) {
+        requireOpen();
+        jdbc.sql("SET LOCAL lock_timeout = '" + timeout.toMillis() + "ms'").update();
     }
 
     /**

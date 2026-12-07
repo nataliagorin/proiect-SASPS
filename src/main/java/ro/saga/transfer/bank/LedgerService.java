@@ -91,8 +91,13 @@ public class LedgerService {
         return count("SELECT count(*) FROM account WHERE balance < 0");
     }
 
+    /** Unfinished transfers: PENDING rows plus prepared transactions of two-phase commit, which have no row yet. */
     public long countPendingTransfers() {
-        return count("SELECT count(*) FROM transfer WHERE status = 'PENDING'");
+        long prepared = 0;
+        for (BankAccess bank : banks.values()) {
+            prepared += PreparedSql.countPrepared(bank.jdbc());
+        }
+        return count("SELECT count(*) FROM transfer WHERE status = 'PENDING'") + prepared;
     }
 
     public List<Double> inconsistencyWindowsMillis() {

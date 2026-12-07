@@ -2,6 +2,7 @@ package ro.saga.transfer.bank;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -34,10 +35,22 @@ final class PreparedSql {
     }
 
     static List<String> listPrepared(JdbcClient jdbc, String gidPrefix) {
+        return listPreparedOlderThan(jdbc, gidPrefix, Duration.ZERO);
+    }
+
+    static List<String> listPreparedOlderThan(JdbcClient jdbc, String gidPrefix, Duration age) {
         return jdbc.sql("SELECT gid FROM pg_prepared_xacts WHERE database = current_database() "
-                        + "AND starts_with(gid, :prefix) ORDER BY prepared")
+                        + "AND starts_with(gid, :prefix) AND prepared <= now() - :ms * interval '1 millisecond' "
+                        + "ORDER BY prepared")
                 .param("prefix", gidPrefix)
+                .param("ms", age.toMillis())
                 .query(String.class)
                 .list();
+    }
+
+    static long countPrepared(JdbcClient jdbc) {
+        return jdbc.sql("SELECT count(*) FROM pg_prepared_xacts WHERE database = current_database()")
+                .query(Long.class)
+                .single();
     }
 }
