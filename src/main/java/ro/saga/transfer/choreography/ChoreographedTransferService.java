@@ -34,7 +34,7 @@ public class ChoreographedTransferService implements TransferService {
     public ChoreographedTransferService(
             TransferEventBus bus,
             Banks banks,
-            @Value("${app.choreography.result-timeout-ms:5000}") long resultTimeoutMs) {
+            @Value("${app.choreography.result-timeout-ms:2500}") long resultTimeoutMs) {
         if (resultTimeoutMs <= 0) {
             throw new IllegalArgumentException("app.choreography.result-timeout-ms must be positive");
         }
@@ -72,6 +72,14 @@ public class ChoreographedTransferService implements TransferService {
 
     int pendingResultCount() {
         return pendingResults.size();
+    }
+
+    boolean isAwaitingResult(String idempotencyKey) {
+        return pendingResults.containsKey(idempotencyKey);
+    }
+
+    long resultTimeoutMs() {
+        return resultTimeoutMs;
     }
 
     private TransferResult await(TransferRequest request, CompletableFuture<TransferResult> result) {

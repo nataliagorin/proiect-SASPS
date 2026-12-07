@@ -54,6 +54,8 @@ public class SourceBankParticipant {
                 event -> bus.publish(compensate(event.request(), event.transferId(), event.reason())));
         bus.subscribe(CreditFailed.class,
                 event -> bus.publish(compensate(event.request(), event.transferId(), event.reason())));
+        bus.subscribe(ReplayCompensationRequested.class,
+                event -> replayCompensation(event.request(), event.transferId()));
     }
 
     private TransferEvent debit(TransferRequest request) {
@@ -111,6 +113,22 @@ public class SourceBankParticipant {
     }
 
     private TransferEvent compensate(TransferRequest request, long transferId, String reason) {
+        return compensateUnlessCredited(request, transferId, reason, this::refundWithRetry);
+    }
+
+    // Nobody waits for a replay, so an unresolved one is only logged: the row stays PENDING for the next run.
+    private void replayCompensation(TransferRequest request, long transferId) {
+        TransferEvent outcome = compensateUnlessCredited(
+                request, transferId, ReplayCompensationRequested.RECOVERED_NO_CREDIT, this::refundOnce);
+        if (outcome instanceof RecoveryNeeded unresolved) {
+            log.warn("Replay left transfer {} PENDING for the next run: {}", transferId, unresolved.reason());
+        } else {
+            bus.publish(outcome);
+        }
+    }
+
+    private TransferEvent compensateUnlessCredited(
+            TransferRequest request, long transferId, String reason, Refund refund) {
         Optional<TransferRecord> credit;
         try {
             credit = banks.of(request.toBank()).findTransfer(request.idempotencyKey());
@@ -123,7 +141,7 @@ public class SourceBankParticipant {
             log.info("Transfer {} is already credited; completing it instead of compensating", transferId);
             return markCompleted(request, transferId, "Could not mark completed");
         }
-        return refundWithRetry(request, transferId, reason);
+        return refund.attempt(request, transferId, reason);
     }
 
     private TransferEvent refundWithRetry(TransferRequest request, long transferId, String reason) {
@@ -132,9 +150,7 @@ public class SourceBankParticipant {
         for (int attempt = 1; attempt <= maxCompensationAttempts; attempt++) {
             try {
                 faults.maybeFail(FaultPoint.DURING_COMPENSATION);
-                return source.compensate(transferId, reason)
-                        ? new Compensated(request, transferId, reason)
-                        : currentState(request, transferId);
+                return refund(request, transferId, reason);
             } catch (RuntimeException e) {
                 log.warn("Compensation attempt {} failed for transfer {}: {}", attempt, transferId, e.getMessage());
                 recordAttempt(source, transferId, reason + ": " + FailureReasons.of(e));
@@ -147,6 +163,21 @@ public class SourceBankParticipant {
         log.error("Compensation exhausted after {} attempts for transfer {}; leaving it PENDING for recovery",
                 maxCompensationAttempts, transferId);
         return new RecoveryNeeded(request, transferId, reason);
+    }
+
+    // One attempt without injected faults, backoff or attempt count, exactly like the V1 RecoveryJob.
+    private TransferEvent refundOnce(TransferRequest request, long transferId, String reason) {
+        try {
+            return refund(request, transferId, reason);
+        } catch (RuntimeException e) {
+            return new RecoveryNeeded(request, transferId, reason + ": " + FailureReasons.of(e));
+        }
+    }
+
+    private TransferEvent refund(TransferRequest request, long transferId, String reason) {
+        return source(request).compensate(transferId, reason)
+                ? new Compensated(request, transferId, reason)
+                : currentState(request, transferId);
     }
 
     private TransferEvent currentState(TransferRequest request, long transferId) {
@@ -175,5 +206,11 @@ public class SourceBankParticipant {
 
     private BankOperations source(TransferRequest request) {
         return banks.of(request.fromBank());
+    }
+
+    @FunctionalInterface
+    private interface Refund {
+
+        TransferEvent attempt(TransferRequest request, long transferId, String reason);
     }
 }
