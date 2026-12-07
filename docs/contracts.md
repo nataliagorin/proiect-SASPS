@@ -56,6 +56,62 @@ Toate variantele construiesc rezultatul doar prin aceste metode, ca mesajele să
 
 Timpul dintre `created_at` (commit-ul debitului) și `finalized_at` (starea terminală) al unui transfer, plus suma maximă aflată simultan în zbor. Se calculează din baza de date după rulare, la fel pentru toate variantele.
 
+## Reguli comune pentru variantele M2
+
+Fiecare variantă e scrisă de altă persoană. Regulile de mai jos țin variantele comparabile; orice abatere se discută în echipă înainte de cod. Planul complet e în [plan-m2.md](plan-m2.md).
+
+### Ce scrie fiecare variantă și ce folosește în comun
+
+| Variantă | Bean | Pachet | Autor |
+|---|---|---|---|
+| V1 Plain-Correct | `"V1"` | `plain` | Gorin Natalia |
+| V2 Saga orchestrată (Command + State) | `"V2"` | `orchestration` | Gorin Natalia |
+| V3 Saga coreografiată (Observer) | `"V3"` | `choreography` | Boboc Cristina |
+| V4 Two-Phase Commit | `"V4"` | `twophase` | Ștefan Alexia |
+
+1. Fiecare variantă scrie **de la zero doar logica fluxului**: pașii, ordinea, compensarea, retry-ul, recuperarea. Nu se copiază cod din V1 sau din altă variantă.
+2. Fiecare variantă **folosește în comun**: contractele din `common`, operațiile pe bani din `bank` (`Banks`, `BankOperations`), `LedgerService`, serviciile simulate (`fault`, `fraud`, `audit`). Nicio variantă nu scrie SQL pe `account` sau `transfer` în pachetul ei.
+3. Nicio variantă nu modifică pachetul altei variante. Schimbările în `common` și `bank` se anunță echipei, pentru că de ele depind toate variantele și benchmark-ul.
+4. V4 are nevoie de debit și credit într-o tranzacție deschisă până la `PREPARE TRANSACTION`. Operațiile pentru asta se adaugă în `bank`, lângă cele existente, nu se duplică în `twophase`.
+
+### Recuperarea
+
+Fiecare variantă are propriul mecanism de recuperare, scris cu pattern-urile ei, și **propriul flag `enabled`**. Toate variantele rulează în aceeași aplicație, așa că **doar un mecanism de recuperare e pornit la un moment dat**; altfel două job-uri ar finaliza aceleași rânduri.
+
+| Variantă | Flag | Implicit |
+|---|---|---|
+| V1 | `app.recovery.enabled` | `true` |
+| V2 | `app.orchestration.recovery.enabled` | `false` |
+| V3 | `app.choreography.replay.enabled` | `false` |
+| V4 | `app.twophase.recovery.enabled` | `false` |
+
+Benchmark-ul și testele pornesc flag-ul variantei măsurate și îl opresc pe al lui V1.
+
+### Baza de date
+
+- Migrațiile noi sunt **doar aditive**: coloane noi nullable sau tabele noi. Coloanele și constrângerile existente nu se schimbă.
+- Convențiile din [data-model.md](data-model.md) rămân valabile pentru toate variantele: rândul din sursă e singurul care poate fi `PENDING` și singurul care primește `finalized_at`; rândul din destinație are aceeași cheie. Pe ele se bazează `LedgerService` și `GET /transfers/{cheie}`.
+
+### Punctele de eroare
+
+Fiecare variantă cheamă `FaultInjector` în aceleași locuri logice, ca o rată de eroare să însemne același lucru pentru toate. `FRAUD_TIMEOUT` și `AUDIT_FAILURE` sunt deja injectate în serviciile simulate; variantele cheamă singure doar celelalte trei.
+
+| `FaultPoint` | V1 | V2 | V3 | V4 |
+|---|---|---|---|---|
+| `AFTER_DEBIT` | după debit | după pasul de debit | după evenimentul `Debited` | după `PREPARE` în sursă |
+| `FRAUD_TIMEOUT` | în antifraudă | idem | idem | idem, înainte de `PREPARE` |
+| `AFTER_CREDIT` | după credit | după pasul de credit | după evenimentul `Credited` | după `PREPARE` în destinație |
+| `DURING_COMPENSATION` | la refund | în compensarea pasului de debit | în handler-ul de compensare | la `ROLLBACK PREPARED` |
+| `AUDIT_FAILURE` | în audit | idem | idem | idem |
+
+### Two-Phase Commit
+
+V4 nu lasă rânduri `PENDING`: rândurile se scriu direct `COMPLETED`, la `COMMIT PREPARED`. În locul ferestrei de inconsistență, V4 raportează **timpul de blocare** al fiecărui transfer, de la primul `PREPARE TRANSACTION` până la ultimul `COMMIT PREPARED` (coloanele `lock_hold_*` din CSV).
+
+### Intrarea în benchmark
+
+Nicio variantă nu intră în campania de măsurători fără suita de contract comună (`AbstractTransferServiceContractTest`) verde. Fiecare autor adaugă subclasa pentru varianta lui.
+
 ## Proprietăți de configurare (nume convenite, fiecare PR le adaugă pe ale lui)
 
 | Proprietate | Cine o adaugă | Sens |
@@ -64,13 +120,18 @@ Timpul dintre `created_at` (commit-ul debitului) și `finalized_at` (starea term
 | `app.fraud.latency-ms`, `app.fraud.max-amount`, `app.fraud.blocked-accounts` | `feature/fault-injection` | Latența simulată și regula determinist de respingere |
 | `app.datasource.alpha-bank.hikari.maximum-pool-size`, `app.datasource.beta-bank.hikari.maximum-pool-size` | `feature/benchmark-profile` | Dimensiunea pool-ului per bancă |
 | `app.compensation.max-attempts`, `app.compensation.backoff-ms` | varianta V1 | Retry la compensare |
-| `app.recovery.interval-ms`, `app.recovery.stale-after-ms` | varianta V1 | Frecvența și pragul jobului de recuperare |
+| `app.recovery.enabled`, `app.recovery.interval-ms`, `app.recovery.stale-after-ms` | varianta V1 | Pornirea, frecvența și pragul jobului de recuperare |
+| `app.orchestration.recovery.enabled` | varianta V2 | Pornirea recuperării V2 (implicit oprită) |
+| `app.choreography.replay.enabled`, `.replay.interval-ms`, `.replay.stale-after-ms` | varianta V3 | Pornirea (implicit oprită), frecvența și pragul reluării V3 |
+| `app.twophase.recovery.enabled` | varianta V4 | Pornirea recuperării tranzacțiilor pregătite (implicit oprită) |
+| `app.web.variant` | `feature/v1-plain-service` | Varianta folosită de `POST /transfers` (implicit `V1`) |
 | `app.benchmark.variants`, `.transfers`, `.warmup-transfers`, `.failure-rates`, `.threads`, `.repetitions`, `.seed`, `.output-dir` | `feature/benchmark` | Matricea de rulare, în `application-benchmark.yml` |
 | `app.benchmark.scenario` | `feature/benchmark` | Eticheta scenariului în CSV (`baseline`, `fraud`, `pool`, `contention`, `sampling`) |
 | `app.benchmark.distribution`, `.hot-accounts`, `.zipf-exponent` | `feature/benchmark` | Alegerea conturilor: `uniform` pe 1–100 sau `zipf` pe conturile fierbinți 1..`hot-accounts` (contenție) |
 | `app.benchmark.min-amount`, `.max-amount` | `feature/benchmark` | Sumele transferurilor, în lei întregi (implicit 1–50) |
 | `app.benchmark.sample-interval-ms` | `feature/benchmark` | Intervalul de eșantionare a banilor în zbor (implicit 100) |
 | `app.benchmark.git-sha`, `.docker-version` | `feature/benchmark` | Date de mediu primite de la `scripts/run-m1.sh`, scrise în CSV și `environment.json` |
+| `app.benchmark.quiescence-timeout-ms` | benchmark-ul M2 | Cât așteaptă benchmark-ul să nu mai rămână nimic `PENDING`; setat per variantă, pentru că recuperarea diferă |
 
 ## Schema CSV a benchmark-ului
 
@@ -84,8 +145,11 @@ transfers, completed, rejected_insufficient, rejected_fraud, failed_technical, c
 money_before, money_after, money_lost,
 inflight_mean_ms, inflight_p95_ms, inflight_max_money,
 latency_mean_ms, latency_p50_ms, latency_p95_ms, latency_p99_ms,
-duration_s, throughput_tps
+duration_s, throughput_tps,
+lock_hold_mean_ms, lock_hold_p95_ms
 ```
+
+`lock_hold_mean_ms` și `lock_hold_p95_ms` se adaugă în M2 și au valori doar pentru V4; la celelalte variante sunt goale.
 
 Datele brute se salvează separat în `results/raw/`, iar p95 se calculează pe setul unit al repetărilor, nu ca medie de p95:
 
