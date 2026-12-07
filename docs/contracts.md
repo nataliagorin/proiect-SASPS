@@ -65,6 +65,7 @@ Timpul dintre `created_at` (commit-ul debitului) și `finalized_at` (starea term
 | `app.datasource.alpha-bank.hikari.maximum-pool-size`, `app.datasource.beta-bank.hikari.maximum-pool-size` | `feature/benchmark-profile` | Dimensiunea pool-ului per bancă |
 | `app.compensation.max-attempts`, `app.compensation.backoff-ms` | varianta V1 | Retry la compensare |
 | `app.recovery.interval-ms`, `app.recovery.stale-after-ms` | varianta V1 | Frecvența și pragul jobului de recuperare |
+| `app.choreography.event-bus.threads`, `.event-bus.shutdown-timeout-ms`, `app.choreography.result-timeout-ms` | varianta V3 | Firele bus-ului de evenimente (implicit 16), cât așteaptă bus-ul la oprire (implicit 5000) și plasa de siguranță pentru rezultat (implicit 2500) |
 | `app.benchmark.variants`, `.transfers`, `.warmup-transfers`, `.failure-rates`, `.threads`, `.repetitions`, `.seed`, `.output-dir` | `feature/benchmark` | Matricea de rulare, în `application-benchmark.yml` |
 | `app.benchmark.scenario` | `feature/benchmark` | Eticheta scenariului în CSV (`baseline`, `fraud`, `pool`, `contention`, `sampling`) |
 | `app.benchmark.distribution`, `.hot-accounts`, `.zipf-exponent` | `feature/benchmark` | Alegerea conturilor: `uniform` pe 1–100 sau `zipf` pe conturile fierbinți 1..`hot-accounts` (contenție) |

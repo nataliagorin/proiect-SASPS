@@ -69,7 +69,7 @@ Aliniate cu celelalte variante (D6):
 - Refund-ul din replay are o singură încercare, fără erori injectate, fără backoff și fără `attemptCount`, identic cu `RecoveryJob`. Dacă pică, rândul rămâne pentru rularea următoare.
 - La pornire, pragul trebuie să fie cel puțin 2 × timeout-ul rezultatului, ca evenimentele rămase în coadă după un timeout să fie procesate înainte de replay.
 
-Replay-ul pornește doar cu `app.choreography.replay.enabled` (implicit `false`, ca să nu concureze cu `RecoveryJob` din V1), până la D4.
+Replay-ul pornește doar cu `app.choreography.replay.enabled` (implicit `false`, ca să nu concureze cu `RecoveryJob` din V1).
 
 ## Alternative considerate
 
@@ -84,7 +84,7 @@ Replay-ul pornește doar cu `app.choreography.replay.enabled` (implicit `false`,
 - **Cursa recuperare ↔ flux normal.** Dacă un transfer stă `PENDING` peste prag după ce a ieșit din map (după timeout), dar evenimentele lui sunt încă în coadă, refund-ul din replay poate trece înaintea creditului. Protecția e doar pragul, la fel ca în V1. 2PC nu are această cursă.
 - **Finalizarea din replay** face audit și până la 3 încercări de `markCompleted`. `RecoveryJob` din V1 face o încercare și niciun audit.
 - **Audit dublu posibil, rar.** Două rulări de replay pot republica același rând înainte să fie procesat primul `Credited`. Banii se mută o singură dată (`ChoreographyReplayIntegrationTest`).
-- **Constanta `FRAUD_REJECTED`** e copiată din V1 în `FraudRejected.REJECTED_BY_FRAUD_CHECK`, pentru că V3 nu depinde de pachetul altei variante. Locul ei firesc ar fi `common`.
+- **Constanta `FRAUD_REJECTED`** are aceeași valoare ca în V1, în `FraudRejected.REJECTED_BY_FRAUD_CHECK`, pentru că V3 nu depinde de pachetul altei variante. Locul ei firesc ar fi `common`.
 
 ### Reproductibilitate (regula 6)
 
@@ -108,4 +108,5 @@ Măsurătoare: seed 42, erori de 10% pe toate punctele, două rulări pe baze cu
 ### Ce urmează
 
 - Suita de teste de contract comună tuturor variantelor (I1–I6).
-- Legarea la `app.recovery.variant`: cine recuperează rândurile `PENDING` (`RecoveryJob` sau `ChoreographyReplay`). Tot acolo, bound-ul de recuperare din `QuiescenceAwaiter` trebuie să citească `app.choreography.replay.*` pentru V3.
+- Benchmark-ul trebuie să pornească `app.choreography.replay.enabled` pentru V3 și să oprească flag-ul de recuperare al lui V1 ([contracts.md](../contracts.md)). `QuiescenceAwaiter` și timeout-ul de quiescence pentru V3 trebuie să țină cont de replay (D8).
+- Factory în `common` pentru „awaiting recovery fără id” (propunere pentru echipă). Azi V3 construiește direct `TransferResult` în `pendingWithoutId`, pentru un timeout în care rândul nu există încă.

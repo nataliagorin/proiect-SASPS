@@ -7,6 +7,8 @@ import org.springframework.stereotype.Component;
 import ro.saga.transfer.common.AuditService;
 import ro.saga.transfer.common.TransferOutcome;
 
+import java.util.stream.IntStream;
+
 /**
  * Publishes Audited whether or not the audit succeeded: a completed transfer stays completed.
  */
@@ -26,22 +28,29 @@ public class AuditParticipant {
 
     @PostConstruct
     public void register() {
-        bus.subscribe(Completed.class, event -> {
-            recordWithRetry(event.transferId());
-            bus.publish(new Audited(event.request(), event.transferId()));
-        });
+        bus.subscribe(Completed.class, this::audit);
     }
 
-    private void recordWithRetry(long transferId) {
-        for (int attempt = 1; attempt <= AUDIT_ATTEMPTS; attempt++) {
-            try {
-                audit.record(transferId, TransferOutcome.COMPLETED);
-                return;
-            } catch (RuntimeException e) {
-                log.warn("Audit attempt {} failed for transfer {}: {}", attempt, transferId, e.getMessage());
-            }
+    private void audit(Completed event) {
+        if (!recorded(event.transferId())) {
+            log.error("Transfer {}: no audit after {} tries; it stays COMPLETED", event.transferId(), AUDIT_ATTEMPTS);
         }
-        log.error("Audit service unreachable after {} attempts for transfer {}; the transfer stays completed",
-                AUDIT_ATTEMPTS, transferId);
+        bus.publish(new Audited(event.request(), event.transferId()));
+    }
+
+    // anyMatch stops at the first try the audit service accepts.
+    private boolean recorded(long transferId) {
+        return IntStream.rangeClosed(1, AUDIT_ATTEMPTS).anyMatch(attempt -> tryRecord(transferId, attempt));
+    }
+
+    private boolean tryRecord(long transferId, int attempt) {
+        try {
+            audit.record(transferId, TransferOutcome.COMPLETED);
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("Transfer {}: audit try {}/{} failed: {}",
+                    transferId, attempt, AUDIT_ATTEMPTS, FailureReasons.of(e));
+            return false;
+        }
     }
 }

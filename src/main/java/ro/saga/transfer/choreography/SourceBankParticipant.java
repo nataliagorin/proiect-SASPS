@@ -86,7 +86,8 @@ public class SourceBankParticipant {
         try {
             faults.maybeFail(FaultPoint.AFTER_CREDIT);
         } catch (RuntimeException e) {
-            log.warn("Fault AFTER_CREDIT injected for transfer {}: {}", transferId, e.getMessage());
+            log.warn("Transfer {}: injected AFTER_CREDIT fault on Credited, completing anyway: {}",
+                    transferId, FailureReasons.of(e));
             faultAfterCredit = true;
         }
         return markCompleted(request, transferId, faultAfterCredit ? "Fault after credit" : "Could not mark completed");
@@ -100,7 +101,8 @@ public class SourceBankParticipant {
                     return new Completed(request, transferId);
                 }
             } catch (RuntimeException e) {
-                log.warn("markCompleted attempt {} failed for transfer {}: {}", attempt, transferId, e.getMessage());
+                log.warn("Transfer {}: COMPLETED mark try {}/{} failed: {}",
+                        transferId, attempt, MARK_COMPLETED_ATTEMPTS, FailureReasons.of(e));
             }
         }
         return new RecoveryNeeded(request, transferId, reasonIfExhausted);
@@ -152,7 +154,8 @@ public class SourceBankParticipant {
                 faults.maybeFail(FaultPoint.DURING_COMPENSATION);
                 return refund(request, transferId, reason);
             } catch (RuntimeException e) {
-                log.warn("Compensation attempt {} failed for transfer {}: {}", attempt, transferId, e.getMessage());
+                log.warn("Transfer {}: refund try {}/{} failed: {}",
+                        transferId, attempt, maxCompensationAttempts, FailureReasons.of(e));
                 recordAttempt(source, transferId, reason + ": " + FailureReasons.of(e));
             }
             if (attempt < maxCompensationAttempts && !pause(backoff)) {
@@ -160,8 +163,8 @@ public class SourceBankParticipant {
             }
             backoff *= 2;
         }
-        log.error("Compensation exhausted after {} attempts for transfer {}; leaving it PENDING for recovery",
-                maxCompensationAttempts, transferId);
+        log.error("Transfer {}: refund gave up after {} tries; publishing RecoveryNeeded",
+                transferId, maxCompensationAttempts);
         return new RecoveryNeeded(request, transferId, reason);
     }
 
@@ -190,7 +193,7 @@ public class SourceBankParticipant {
         try {
             source.recordAttempt(transferId, reason);
         } catch (RuntimeException e) {
-            log.warn("Failed to record the attempt for transfer {}: {}", transferId, e.getMessage());
+            log.warn("Transfer {}: the failed refund try could not be recorded: {}", transferId, FailureReasons.of(e));
         }
     }
 
