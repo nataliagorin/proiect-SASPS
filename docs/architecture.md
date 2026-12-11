@@ -102,6 +102,48 @@ sequenceDiagram
     end
 ```
 
+## Fluxul V2 (Saga orchestrată · Command + State)
+
+Varianta V2 (`OrchestratedTransferService`, bean `"V2"`) separă fluxul în pași **Command** (`TransferStep`) și o mașină de stări **State** (`TransferState`), conduse de `TransferOrchestrator`. Deciziile de design sunt documentate în [ADR-002](adr/ADR-002-v2-orchestrated-saga.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant V2 as OrchestratedTransferService
+    participant O as TransferOrchestrator
+    participant S as TransferState
+    participant A as Alpha Bank
+    participant F as FraudCheckService
+    participant B as Beta Bank
+    participant Au as AuditService
+
+    C->>V2: transfer(request)
+    V2->>O: execute(request) [SagaContext]
+    O->>S: Started.advance() → DebitStep
+    S->>A: debitAndRecordPending (PENDING)
+    Note over S,A: FaultPoint AFTER_DEBIT
+    O->>S: Debited.advance() → FraudCheckStep
+    S->>F: check(request)
+    Note over F: FRAUD_TIMEOUT sau REJECTED
+    alt eroare sau respingere înainte de pivot
+        O->>S: Compensating.advance() → DebitStep.compensate()
+        S->>A: compensate (retry cu backoff, DURING_COMPENSATION)
+        Note over S,A: retry epuizat → AwaitingRecovery (OrchestratorRecovery)
+        O-->>V2: Compensated / AwaitingRecovery
+        V2-->>C: REJECTED_FRAUD / COMPENSATED / FAILED_TECHNICAL
+    else aprobat
+        O->>S: FraudApproved.advance() → CreditStep (pivot)
+        S->>B: creditOnce (idempotent)
+        Note over S,B: AFTER_CREDIT → verifică target.findTransfer(key)
+        O->>S: Credited.advance() → CompleteStep + AuditStep
+        S->>A: markCompleted (finalized_at)
+        S->>Au: record (AUDIT_FAILURE nu anulează transferul)
+        O-->>V2: Completed
+        V2-->>C: COMPLETED
+    end
+```
+
 ## Problema fără coordonare
 
 De ce e nevoie de compensare, idempotență și recuperare: fără ele, o bancă care nu răspunde după debit lasă banii „în aer”. Scenariul e demonstrat de `NoCoordinationDemoTest`, nu e o variantă de benchmark.
@@ -137,6 +179,10 @@ sequenceDiagram
 | `TransferMetrics` | `observability` | Învelește orice `TransferService` cu timer-ul `transfer.duration` (etichete `variant`, `outcome`). |
 | `PlainTransferService` | `plain` | Implementarea baseline V1 a `TransferService`: flux procedural în 5 pași, verificare antifraudă, credit idempotent, compensare cu backoff. |
 | `RecoveryJob` | `plain` | Job `@Scheduled` pentru reconcilierea transferurilor `PENDING` vechi pe baza existenței creditului în destinație. |
+| `OrchestratedTransferService`, `TransferOrchestrator` | `orchestration` | Implementarea V2 (`@Service("V2")`): Saga orchestrată care conduce pașii Command prin tranzițiile de stare State. |
+| `TransferStep`, `DebitStep`, `FraudCheckStep`, `CreditStep`, `CompleteStep`, `AuditStep` | `orchestration.steps` | Obiectele Command pentru cei 5 pași ai transferului (`execute`, `compensate`, `kind`). |
+| `TransferState`, `Started` … `AwaitingRecovery`, `Failed` | `orchestration.state` | Stările singleton ale mașinii de stări V2 (tranziții normale, regula pivot, compensare). |
+| `OrchestratorRecovery` | `orchestration` | Recuperare V2 controlată de `app.orchestration.recovery.enabled` (implicit `false`): reconstruiește `SagaContext` și reia din `Credited` sau `Compensating`. |
 | `TransferController` | `web` | Expune `POST /transfers` și `GET /transfers/{idempotencyKey}`, învelind execuția cu `TransferMetrics`. |
 | `BenchmarkRunner`, `BenchmarkCampaign` | `benchmark` | Doar cu profilul `benchmark`: rulează matricea din `app.benchmark.*`, apoi oprește aplicația; cod de ieșire 1 dacă o rulare pică poarta I1–I3. |
 | `BenchmarkEngine` | `benchmark` | O rulare: configurează erorile, `resetData()`, warmup, quiescence, încă un reset, sarcina măsurată cu eșantionare, quiescence, invarianți. |
