@@ -1,5 +1,6 @@
 package ro.saga.transfer.orchestration.steps;
 
+import ro.saga.transfer.common.FaultInjector;
 import ro.saga.transfer.common.FaultPoint;
 import ro.saga.transfer.orchestration.SagaContext;
 import ro.saga.transfer.orchestration.StepKind;
@@ -9,8 +10,19 @@ import java.util.Optional;
 
 /**
  * Debits the source account and records the transfer as PENDING.
+ * Triggers {@link FaultPoint#DURING_COMPENSATION} inside {@link #compensate(SagaContext)}.
  */
 public class DebitStep implements TransferStep {
+
+    private final FaultInjector faults;
+
+    public DebitStep() {
+        this(FaultInjector.NONE);
+    }
+
+    public DebitStep(FaultInjector faults) {
+        this.faults = faults;
+    }
 
     @Override
     public StepKind kind() {
@@ -24,6 +36,7 @@ public class DebitStep implements TransferStep {
 
     @Override
     public void compensate(SagaContext context) {
+        faults.maybeFail(FaultPoint.DURING_COMPENSATION);
         context.source().compensate(context.transferId(), context.failureReason());
     }
 
