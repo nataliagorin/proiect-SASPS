@@ -40,6 +40,13 @@ app:
   web:
     variant: V1
 
+  # V2: off so that it does not race the V1 RecoveryJob.
+  orchestration:
+    recovery:
+      enabled: false
+      interval-ms: 1000
+      stale-after-ms: 5000
+
   # V4: off so that it does not race the V1 RecoveryJob.
   twophase:
     # Fails a lock wait instead of waiting forever: opposite transfers can deadlock across the two databases.
