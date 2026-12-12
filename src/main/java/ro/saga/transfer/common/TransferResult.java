@@ -25,6 +25,12 @@ public record TransferResult(Long transferId, TransferOutcome outcome, TransferS
                 "Rejected by the fraud check");
     }
 
+    /** Two-phase commit: the debit was rolled back before commit, so no transfer row exists. */
+    public static TransferResult rejectedFraudBeforeCommit() {
+        return new TransferResult(null, TransferOutcome.REJECTED_FRAUD, TransferStatus.FAILED,
+                "Rejected by the fraud check");
+    }
+
     public static TransferResult compensated(long transferId, String reason) {
         return new TransferResult(transferId, TransferOutcome.COMPENSATED, TransferStatus.COMPENSATED,
                 "Transfer compensated: " + reason);
