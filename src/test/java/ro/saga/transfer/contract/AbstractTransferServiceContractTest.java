@@ -52,10 +52,18 @@ import static org.assertj.core.api.Assertions.fail;
  * only through its {@link TransferService} bean, the banks, the ledger and the simulated services.
  *
  * <p>A subclass names its bean, runs its recovery once, and switches on its own recovery flag (and off the one of
- * V1) with {@code @TestPropertySource}, as the "Recuperarea" table requires.
+ * V1) with {@code @TestPropertySource}, as the "Recuperarea" table requires. A two-phase commit variant also
+ * declares {@link CommitModel#TWO_PHASE}, which selects the expectations of the scenarios that end before its commit
+ * decision; the invariants are the same for both models.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 public abstract class AbstractTransferServiceContractTest extends AbstractBankIntegrationTest {
+
+    /** How a variant makes a transfer final: forward with compensations, or prepare everywhere and then commit. */
+    public enum CommitModel {
+        SAGA,
+        TWO_PHASE
+    }
 
     /** The recovery flags of the "Recuperarea" table; exactly one of them is on while a variant is tested. */
     static final List<String> RECOVERY_FLAGS = List.of(
@@ -87,13 +95,65 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
     private record ContractRow(TransferOutcome outcome, TransferStatus status, boolean hasTransferId) {
     }
 
-    private static final Set<ContractRow> CONTRACT_TABLE = Set.of(
-            new ContractRow(TransferOutcome.COMPLETED, TransferStatus.COMPLETED, true),
-            new ContractRow(TransferOutcome.REJECTED_INSUFFICIENT_FUNDS, TransferStatus.FAILED, false),
-            new ContractRow(TransferOutcome.REJECTED_FRAUD, TransferStatus.COMPENSATED, true),
-            new ContractRow(TransferOutcome.COMPENSATED, TransferStatus.COMPENSATED, true),
-            new ContractRow(TransferOutcome.FAILED_TECHNICAL, TransferStatus.FAILED, false),
-            new ContractRow(TransferOutcome.FAILED_TECHNICAL, TransferStatus.PENDING, true));
+    private static final ContractRow COMPLETED = new ContractRow(
+            TransferOutcome.COMPLETED, TransferStatus.COMPLETED, true);
+    private static final ContractRow REJECTED_INSUFFICIENT_FUNDS = new ContractRow(
+            TransferOutcome.REJECTED_INSUFFICIENT_FUNDS, TransferStatus.FAILED, false);
+    private static final ContractRow REJECTED_FRAUD = new ContractRow(
+            TransferOutcome.REJECTED_FRAUD, TransferStatus.COMPENSATED, true);
+    private static final ContractRow REJECTED_FRAUD_BEFORE_COMMIT = new ContractRow(
+            TransferOutcome.REJECTED_FRAUD, TransferStatus.FAILED, false);
+    private static final ContractRow COMPENSATED = new ContractRow(
+            TransferOutcome.COMPENSATED, TransferStatus.COMPENSATED, true);
+    private static final ContractRow FAILED_BEFORE_DEBIT = new ContractRow(
+            TransferOutcome.FAILED_TECHNICAL, TransferStatus.FAILED, false);
+    private static final ContractRow AWAITING_RECOVERY = new ContractRow(
+            TransferOutcome.FAILED_TECHNICAL, TransferStatus.PENDING, true);
+
+    /** The scenarios whose expected result depends on the commit model. */
+    private enum Scenario {
+        FRAUD_REJECTION,
+        FAULT_AFTER_DEBIT,
+        FRAUD_CHECK_TIMEOUT,
+        FAULT_AFTER_CREDIT
+    }
+
+    /** Where the money of the transfer is when the call returns. */
+    private enum Effect {
+        MONEY_MOVED,
+        MONEY_RETURNED,
+        NOTHING_COMMITTED
+    }
+
+    private record Expectation(ContractRow result, Effect effect) {
+    }
+
+    /** The rows of the "Rezultat și stare" table a model may return, and its answer to each {@link Scenario}. */
+    private record CommitModelRules(Set<ContractRow> contractTable, Map<Scenario, Expectation> expectations) {
+    }
+
+    // In two-phase commit the point of no return is the commit decision, after the credit, so every scenario
+    // below ends before it: nothing is committed and nothing may stay prepared.
+    private static final Map<CommitModel, CommitModelRules> RULES = Map.of(
+            CommitModel.SAGA, new CommitModelRules(
+                    Set.of(COMPLETED, REJECTED_INSUFFICIENT_FUNDS, REJECTED_FRAUD, COMPENSATED,
+                            FAILED_BEFORE_DEBIT, AWAITING_RECOVERY),
+                    Map.of(
+                            Scenario.FRAUD_REJECTION, new Expectation(REJECTED_FRAUD, Effect.MONEY_RETURNED),
+                            Scenario.FAULT_AFTER_DEBIT, new Expectation(COMPENSATED, Effect.MONEY_RETURNED),
+                            Scenario.FRAUD_CHECK_TIMEOUT, new Expectation(COMPENSATED, Effect.MONEY_RETURNED),
+                            Scenario.FAULT_AFTER_CREDIT, new Expectation(COMPLETED, Effect.MONEY_MOVED))),
+            CommitModel.TWO_PHASE, new CommitModelRules(
+                    Set.of(COMPLETED, REJECTED_INSUFFICIENT_FUNDS, REJECTED_FRAUD_BEFORE_COMMIT,
+                            FAILED_BEFORE_DEBIT, AWAITING_RECOVERY),
+                    Map.of(
+                            Scenario.FRAUD_REJECTION,
+                            new Expectation(REJECTED_FRAUD_BEFORE_COMMIT, Effect.NOTHING_COMMITTED),
+                            Scenario.FAULT_AFTER_DEBIT, new Expectation(FAILED_BEFORE_DEBIT, Effect.NOTHING_COMMITTED),
+                            Scenario.FRAUD_CHECK_TIMEOUT,
+                            new Expectation(FAILED_BEFORE_DEBIT, Effect.NOTHING_COMMITTED),
+                            Scenario.FAULT_AFTER_CREDIT,
+                            new Expectation(FAILED_BEFORE_DEBIT, Effect.NOTHING_COMMITTED))));
 
     @Autowired
     private ApplicationContext context;
@@ -128,6 +188,11 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
 
     /** Runs the recovery mechanism of the variant once. */
     protected abstract void runRecovery();
+
+    /** The commit model of the variant; every saga variant keeps the default. */
+    protected CommitModel commitModel() {
+        return CommitModel.SAGA;
+    }
 
     @BeforeEach
     void startFromCleanBanks() {
@@ -189,10 +254,9 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
     void fraudRejectionReturnsTheMoney() {
         rejectTransfersFrom(ALPHA_ACCOUNT);
 
-        TransferResult result = service.transfer(alphaToBeta("fraud-rejected"));
+        TransferRequest request = alphaToBeta("fraud-rejected");
 
-        assertResult(result, TransferOutcome.REJECTED_FRAUD, TransferStatus.COMPENSATED);
-        assertBalancesUnchanged();
+        assertExpected(Scenario.FRAUD_REJECTION, request, service.transfer(request));
         assertAcceptanceRulesAfterQuiescence();
     }
 
@@ -202,10 +266,9 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
     void faultAfterDebitReturnsTheMoney() {
         injectFaults(ALWAYS, FaultPoint.AFTER_DEBIT);
 
-        TransferResult result = service.transfer(alphaToBeta("fault-after-debit"));
+        TransferRequest request = alphaToBeta("fault-after-debit");
 
-        assertResult(result, TransferOutcome.COMPENSATED, TransferStatus.COMPENSATED);
-        assertBalancesUnchanged();
+        assertExpected(Scenario.FAULT_AFTER_DEBIT, request, service.transfer(request));
         assertAcceptanceRulesAfterQuiescence();
     }
 
@@ -213,22 +276,20 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
     void fraudCheckTimeoutReturnsTheMoney() {
         injectFaults(ALWAYS, FaultPoint.FRAUD_TIMEOUT);
 
-        TransferResult result = service.transfer(alphaToBeta("fault-fraud-timeout"));
+        TransferRequest request = alphaToBeta("fault-fraud-timeout");
 
-        assertResult(result, TransferOutcome.COMPENSATED, TransferStatus.COMPENSATED);
-        assertBalancesUnchanged();
+        assertExpected(Scenario.FRAUD_CHECK_TIMEOUT, request, service.transfer(request));
         assertAcceptanceRulesAfterQuiescence();
     }
 
-    // The credit is the pivot of the flow: after it the transfer can only go forward.
+    // In a saga the credit is the pivot: after it the transfer can only go forward. In two-phase commit the pivot is
+    // the commit decision, which comes after the credit, so there the transfer is still rolled back.
     @Test
-    void faultAfterCreditStillCompletes() {
+    void faultAfterCreditEndsOnTheSideOfThePivot() {
         injectFaults(ALWAYS, FaultPoint.AFTER_CREDIT);
+        TransferRequest request = alphaToBeta("fault-after-credit");
 
-        TransferResult result = service.transfer(alphaToBeta("fault-after-credit"));
-
-        assertResult(result, TransferOutcome.COMPLETED, TransferStatus.COMPLETED);
-        assertMoneyMovedOnce(Bank.ALPHA, ALPHA_ACCOUNT, Bank.BETA, BETA_ACCOUNT);
+        assertExpected(Scenario.FAULT_AFTER_CREDIT, request, service.transfer(request));
         assertAcceptanceRulesAfterQuiescence();
     }
 
@@ -314,7 +375,7 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
     /**
      * Leaves the state of a process that crashed right after the debit, using only the operations of {@code bank}.
      * The default is a PENDING row in the source bank with no credit in the target, the state every saga variant
-     * can leave. V4 never writes PENDING rows, so its subclass will override this (and
+     * can leave. A two-phase commit variant never writes PENDING rows, so it overrides this (and
      * {@link #simulateCrashAfterCredit}) with orphan prepared transactions.
      */
     protected void simulateCrashAfterDebit(TransferRequest request) {
@@ -348,7 +409,7 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
         runTogether(callers, new CountDownLatch(0));
 
         assertThat(results).hasSize(LOAD_TRANSFERS);
-        assertThat(results.values()).allSatisfy(AbstractTransferServiceContractTest::assertInContractTable);
+        assertThat(results.values()).allSatisfy(this::assertInContractTable);
         assertAcceptanceRulesAfterQuiescence(LOAD_QUIESCENCE_TIMEOUT);
     }
 
@@ -417,15 +478,35 @@ public abstract class AbstractTransferServiceContractTest extends AbstractBankIn
         assertThat(flags).as("only the recovery of %s may be on", variant()).isEqualTo(expected);
     }
 
-    private static void assertResult(TransferResult result, TransferOutcome outcome, TransferStatus status) {
+    private void assertResult(TransferResult result, TransferOutcome outcome, TransferStatus status) {
         assertThat(result.outcome()).as("outcome of %s", result).isEqualTo(outcome);
         assertThat(result.status()).as("status of %s", result).isEqualTo(status);
         assertInContractTable(result);
     }
 
-    private static void assertInContractTable(TransferResult result) {
-        assertThat(CONTRACT_TABLE).as("%s matches a row of the \"Rezultat și stare\" table", result)
+    private void assertInContractTable(TransferResult result) {
+        assertThat(rules().contractTable())
+                .as("%s matches a row of the \"Rezultat și stare\" table for %s", result, commitModel())
                 .contains(rowOf(result));
+    }
+
+    /** Checks the result and the money of an alpha-to-beta transfer against the expectation of the commit model. */
+    private void assertExpected(Scenario scenario, TransferRequest request, TransferResult result) {
+        Expectation expected = rules().expectations().get(scenario);
+        assertThat(rowOf(result)).as("%s of %s for %s", scenario, result, commitModel()).isEqualTo(expected.result());
+        switch (expected.effect()) {
+            case MONEY_MOVED -> assertMoneyMovedOnce(Bank.ALPHA, ALPHA_ACCOUNT, Bank.BETA, BETA_ACCOUNT);
+            case MONEY_RETURNED -> assertBalancesUnchanged();
+            case NOTHING_COMMITTED -> {
+                assertThat(ledger.countPendingTransfers()).as("transactions left prepared").isZero();
+                assertNoTransferRecorded(request.idempotencyKey());
+                assertBalancesUnchanged();
+            }
+        }
+    }
+
+    private CommitModelRules rules() {
+        return RULES.get(commitModel());
     }
 
     private static ContractRow rowOf(TransferResult result) {
