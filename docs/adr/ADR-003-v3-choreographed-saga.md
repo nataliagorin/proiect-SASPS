@@ -1,4 +1,4 @@
-# 0003. V3: Saga coreografiată cu event bus în memorie
+# ADR-003: V3: Saga coreografiată cu event bus în memorie
 
 - **Status:** propus
 - **Data:** 2026-12-07
@@ -14,12 +14,12 @@ Comparăm cu V1 și V2 pe aceleași criterii din [experiments.md](../experiments
 
 ### Event bus în memorie, un fir fix per transfer
 
-`TransferEventBus` are N executori cu câte un singur fir (`app.choreography.event-bus.threads`, implicit 16, nume `v3-event-bus-<i>`). Fiecare transfer merge pe firul ales după hash-ul cheii de idempotență.
+`TransferEventBus` are N executori cu câte un singur fir (`app.choreography.event-bus.threads`, implicit 16, nume `v3-event-bus-<i>`). Fiecare transfer merge pe firul ales după hash-ul cheii de idempotență, amestecat cu finalizatorul murmur3 înainte de modulo (vezi „Throughput sub concurență”).
 
 - Evenimentele unui transfer se procesează pe rând și în ordinea publicării, fără lock-uri: ordinea e garantată de firul unic.
 - Un eveniment republicat de replay merge pe același fir ca fluxul normal, deci cele două nu se suprapun pe aceeași cheie.
 - O excepție într-un handler doar se loghează. Transferul rămâne `PENDING` și îl preia recuperarea.
-- **Compromis:** un handler lent (antifrauda cu latență, backoff-ul compensării) blochează celelalte transferuri de pe același fir.
+- **Compromis:** firul e ocupat pe toată durata handler-elor unui transfer (debit, credit, finalizare, ~14 ms de I/O). Un alt transfer care ajunge pe același fir așteaptă în coadă, iar un handler lent (antifrauda cu latență, backoff-ul compensării) le blochează pe toate de pe firul lui.
 
 ### Evenimentele
 
@@ -85,6 +85,20 @@ Replay-ul pornește doar cu `app.choreography.replay.enabled` (implicit `false`,
 - **Finalizarea din replay** face audit și până la 3 încercări de `markCompleted`. `RecoveryJob` din V1 face o încercare și niciun audit.
 - **Audit dublu posibil, rar.** Două rulări de replay pot republica același rând înainte să fie procesat primul `Credited`. Banii se mută o singură dată (`ChoreographyReplayIntegrationTest`).
 - **Constanta `FRAUD_REJECTED`** are aceeași valoare ca în V1, în `FraudRejected.REJECTED_BY_FRAUD_CHECK`, pentru că V3 nu depinde de pachetul altei variante. Locul ei firesc ar fi `common`.
+
+### Throughput sub concurență
+
+Prima variantă alegea firul cu `floorMod(cheie.hashCode(), 16)`. `String.hashCode` e liniar în caractere și 31 ≡ −1 (mod 16), deci la cheile benchmark-ului (`<run>-<fir>-<i>`) firul ales e doar o sumă alternată de cifre. Doi apelanți aflați la o distanță fixă de transferuri cad pe același fir de fiecare dată, iar unul stă în coada celuilalt pe tot restul rulării. Cu 2 apelanți, 37% din transferuri porneau pe un fir ocupat (la întâmplare: 1 din 16, ~6%), iar timpul în plus era aproape numai așteptare în coadă: ~10 ms per transfer, cu handler-ele la fel de rapide ca la 1 fir. Amestecul murmur3 face alegerea uniformă și necorelată, iar ordinea per transfer rămâne aceeași (aceeași cheie, același fir).
+
+Benchmark `--quick`, baseline, 0% erori, V1 și V3 în aceeași rulare (latență medie, tps):
+
+| Fire | V1 | V3 înainte | V3 după |
+|---|---|---|---|
+| 1 | 14,5 ms, 69 tps | 15,4 ms, 65 tps | 14,3 ms, 70 tps |
+| 2 | 13,8 ms, 144 tps | 24,2 ms, 82 tps | 14,7 ms, 136 tps |
+| 16 | 24,2 ms, 642 tps | 61,8 ms, 202 tps | 45,8 ms, 335 tps |
+
+Diferența rămasă de la 4 fire în sus vine din compromisul de mai sus. Cu 16 apelanți pe 16 fire alese la întâmplare, ~45% din transferuri găsesc firul ocupat, iar cu erori compensarea cu backoff ține firul și mai mult. V1 nu are coadă: fiecare apelant își face transferul pe firul lui. Pentru M3 propunem un executor serial per cheie peste un pool comun în locul lane-urilor fixe: ar elimina blocarea între transferuri și ar păstra ordinea per cheie.
 
 ### Reproductibilitate (regula 6)
 

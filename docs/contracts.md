@@ -123,6 +123,7 @@ Nicio variantă nu intră în campania de măsurători fără suita de contract 
 | `app.recovery.enabled`, `app.recovery.interval-ms`, `app.recovery.stale-after-ms` | varianta V1 | Pornirea, frecvența și pragul jobului de recuperare |
 | `app.orchestration.recovery.enabled` | varianta V2 | Pornirea recuperării V2 (implicit oprită) |
 | `app.choreography.replay.enabled`, `.replay.interval-ms`, `.replay.stale-after-ms` | varianta V3 | Pornirea (implicit oprită), frecvența și pragul reluării V3 |
+| `app.choreography.event-bus.threads`, `.event-bus.shutdown-timeout-ms`, `app.choreography.result-timeout-ms` | varianta V3 | Firele bus-ului de evenimente (implicit 16), cât așteaptă bus-ul la oprire (implicit 5000) și plasa de siguranță pentru rezultat (implicit 2500) |
 | `app.twophase.recovery.enabled` | varianta V4 | Pornirea recuperării tranzacțiilor pregătite (implicit oprită) |
 | `app.web.variant` | `feature/v1-plain-service` | Varianta folosită de `POST /transfers` (implicit `V1`) |
 | `app.benchmark.variants`, `.transfers`, `.warmup-transfers`, `.failure-rates`, `.threads`, `.repetitions`, `.seed`, `.output-dir` | `feature/benchmark` | Matricea de rulare, în `application-benchmark.yml` |

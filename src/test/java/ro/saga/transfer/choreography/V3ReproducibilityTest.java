@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Rule 6 holds for V3 only with one caller: the faults are drawn on the bus threads, which under concurrency serve
- * the transfers of all callers in an order that changes between runs (see docs/adr/0003-v3-choreography.md).
+ * the transfers of all callers in an order that changes between runs (see docs/adr/ADR-003-v3-choreographed-saga.md).
  */
 @TestPropertySource(properties = "app.recovery.enabled=false")
 class V3ReproducibilityTest extends AbstractBankIntegrationTest {
