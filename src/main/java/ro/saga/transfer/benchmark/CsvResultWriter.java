@@ -64,8 +64,7 @@ public final class CsvResultWriter {
                         number(r.latencyMeanMs(), 3), number(r.latencyP50Ms(), 3), number(r.latencyP95Ms(), 3),
                         number(r.latencyP99Ms(), 3),
                         number(r.durationS(), 3), number(r.throughputTps(), 2),
-                        // Lock hold time of V4; empty until the benchmark measures it.
-                        "", "")
+                        number(r.lockHoldMeanMs(), 3), number(r.lockHoldP95Ms(), 3))
                 .map(CsvResultWriter::cell)
                 .collect(Collectors.joining(","));
     }

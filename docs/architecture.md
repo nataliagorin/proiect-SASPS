@@ -208,6 +208,96 @@ sequenceDiagram
 
 Toate evenimentele unui transfer rulează pe același fir al bus-ului, ales după hash-ul cheii, deci se procesează în ordine și nu se suprapun. Apelantul primește rezultatul abia după audit, ca la V1. Timeout-ul de 2500 ms e doar o plasă de siguranță. Rândurile rămase `PENDING` le preia `ChoreographyReplay` după 5000 ms: dacă destinația are creditul, publică `Credited`, altfel `ReplayCompensationRequested`.
 
+## Fluxul V4 (Two-Phase Commit)
+
+Referința de consistență strictă: ambele bănci își pregătesc tranzacția locală (`PREPARE TRANSACTION`), decizia se scrie în jurnalul coordonatorului, apoi ambele fac `COMMIT PREPARED`. Nu există compensare și nici bani în zbor; în schimb rândurile și conturile rămân blocate între `PREPARE` și `COMMIT`. Deciziile sunt în [ADR-004](adr/ADR-004-v4-two-phase-commit.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Apelant
+    participant V4 as TwoPhaseTransferService
+    participant Src as Banca sursă
+    participant F as Fraud
+    participant Tgt as Banca destinație
+    participant Log as twophase_decision (Alpha)
+    participant Au as Audit
+
+    C->>V4: transfer(request)
+    V4->>Src: rândul există deja? (replay)
+    alt există
+        V4-->>C: același rezultat (COMPLETED)
+    else transfer nou
+        rect rgba(120, 120, 120, 0.12)
+            Note over V4,Tgt: Faza 1: votul (lock_timeout 2000 ms pe fiecare ramură)
+            V4->>Src: BEGIN · rând COMPLETED + debit
+            alt fonduri insuficiente
+                V4->>Src: rollback
+                V4-->>C: REJECTED_INSUFFICIENT_FUNDS
+            end
+            V4->>F: check(request), cu tranzacția sursei încă deschisă
+            Note over F: FRAUD_TIMEOUT
+            alt respins
+                V4->>Src: rollback
+                V4-->>C: REJECTED_FRAUD · FAILED
+            end
+            V4->>Src: PREPARE TRANSACTION 'v4.(cheie).(sursa)'
+            Note over V4: AFTER_DEBIT
+            V4->>Tgt: BEGIN · rând + credit
+            V4->>Tgt: PREPARE TRANSACTION 'v4.(cheie).(destinația)'
+            Note over V4: AFTER_CREDIT
+        end
+        alt eroare înainte de decizie
+            V4->>Src: ROLLBACK PREPARED (3 încercări)
+            V4->>Tgt: ROLLBACK PREPARED, dacă a fost pregătită
+            Note over V4: DURING_COMPENSATION
+            V4-->>C: FAILED_TECHNICAL · FAILED, nimic scris
+        else rollback epuizat
+            V4-->>C: FAILED_TECHNICAL · PENDING (awaitingRecovery)
+        else ambele pregătite
+            V4->>Log: decide(cheie, COMMIT), prima decizie câștigă
+            alt jurnalul are deja ABORT (recuperarea a fost mai rapidă)
+                V4->>Src: ROLLBACK PREPARED
+                V4->>Tgt: ROLLBACK PREPARED
+                V4-->>C: FAILED_TECHNICAL · FAILED
+            else COMMIT
+                rect rgba(120, 120, 120, 0.12)
+                    Note over V4,Tgt: Faza 2
+                    V4->>Src: COMMIT PREPARED
+                    V4->>Tgt: COMMIT PREPARED
+                end
+                V4->>V4: LockHoldRecorder: PREPARE sursă → ultimul COMMIT
+                V4->>Au: record (3 încercări, AUDIT_FAILURE)
+                V4-->>C: COMPLETED
+            end
+        end
+    end
+```
+
+Tranzacțiile rămase pregătite (crash, eroare la commit, rollback epuizat) le preia `TwoPhaseRecovery`, dacă `app.twophase.recovery.enabled` e pornit:
+
+```mermaid
+sequenceDiagram
+    participant R as TwoPhaseRecovery
+    participant DB as pg_prepared_xacts (fiecare bancă)
+    participant Log as twophase_decision (Alpha)
+
+    loop la fiecare 1000 ms
+        R->>DB: tranzacții v4.* pregătite de peste 5000 ms
+        loop pentru fiecare gid
+            R->>R: cheia = decodează(gid)
+            R->>Log: decide(cheie, ABORT), prima decizie câștigă
+            alt decizia e COMMIT
+                R->>DB: COMMIT PREPARED gid
+            else decizia e ABORT (presumed abort)
+                R->>DB: ROLLBACK PREPARED gid
+            end
+        end
+    end
+```
+
+Cât timp o tranzacție e pregătită, modificările ei nu sunt vizibile în `transfer` sau `account`, dar conturile atinse rămân blocate. Un alt transfer pe ele așteaptă până la `lock_timeout`, apoi pică. Tranzacțiile pregătite supraviețuiesc și restartului aplicației și al bazei.
+
 ## Problema fără coordonare
 
 De ce e nevoie de compensare, idempotență și recuperare: fără ele, o bancă care nu răspunde după debit lasă banii „în aer”. Scenariul e demonstrat de `NoCoordinationDemoTest`, nu e o variantă de benchmark.
@@ -247,6 +337,11 @@ sequenceDiagram
 | `TransferStep`, `DebitStep`, `FraudCheckStep`, `CreditStep`, `CompleteStep`, `AuditStep` | `orchestration.steps` | Obiectele Command pentru cei 5 pași ai transferului (`execute`, `compensate`, `kind`). |
 | `TransferState`, `Started` … `AwaitingRecovery`, `Failed` | `orchestration.state` | Stările singleton ale mașinii de stări V2 (tranziții normale, regula pivot, compensare). |
 | `OrchestratorRecovery` | `orchestration` | Recuperare V2 controlată de `app.orchestration.recovery.enabled` (implicit `false`): reconstruiește `SagaContext` și reia din `Credited` sau `Compensating`. |
+| `TwoPhaseTransferService` | `twophase` | Implementarea V4 (`@Service("V4")`): coordonatorul 2PC, cu faza de vot pe ambele bănci, decizia în jurnal și faza de commit. |
+| `DecisionLog` | `twophase` | Jurnalul coordonatorului (`twophase_decision` în Alpha): prima decizie scrisă pentru o cheie, `COMMIT` sau `ABORT`, rămâne valabilă. |
+| `TwoPhaseRecovery` | `twophase` | Recuperare V4 controlată de `app.twophase.recovery.enabled` (implicit `false`): finalizează sau anulează tranzacțiile `v4.*` rămase pregătite (presumed abort). |
+| `TransactionIds`, `LockHoldRecorder` | `twophase` | ID-urile tranzacțiilor pregătite (`v4.<cheie base64url>.<banca>`); timpul de blocare al fiecărui transfer, citit de benchmark. |
+| `PreparedTransactions`, `PreparedBranch` | `bank` | Tranzacții locale ținute deschise până la `PREPARE TRANSACTION`, plus `COMMIT` / `ROLLBACK PREPARED`, refolosind SQL-ul din `TransferSql` și `AccountSql`. |
 | `TransferController` | `web` | Expune `POST /transfers` și `GET /transfers/{idempotencyKey}`, învelind execuția cu `TransferMetrics`. |
 | `BenchmarkRunner`, `BenchmarkCampaign` | `benchmark` | Doar cu profilul `benchmark`: rulează matricea din `app.benchmark.*`, apoi oprește aplicația; cod de ieșire 1 dacă o rulare pică poarta I1–I3. |
 | `BenchmarkEngine` | `benchmark` | O rulare: configurează erorile, `resetData()`, warmup, quiescence, încă un reset, sarcina măsurată cu eșantionare, quiescence, invarianți. |

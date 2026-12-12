@@ -15,6 +15,7 @@ import ro.saga.transfer.fault.FaultProperties;
 import ro.saga.transfer.fault.SimulatedFaultInjector;
 import ro.saga.transfer.fraud.FraudProperties;
 import ro.saga.transfer.fraud.SimulatedFraudCheckService;
+import ro.saga.transfer.twophase.LockHoldRecorder;
 
 import java.util.Arrays;
 import java.util.List;
@@ -25,7 +26,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
 @TestPropertySource(properties = {
-        "app.recovery.enabled=true", "app.recovery.stale-after-ms=1000", "app.recovery.interval-ms=200"})
+        "app.recovery.enabled=true", "app.recovery.stale-after-ms=1000", "app.recovery.interval-ms=200",
+        "app.twophase.recovery.enabled=true", "app.twophase.recovery.stale-after-ms=1000",
+        "app.twophase.recovery.interval-ms=200"})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class BenchmarkEngineIntegrationTest extends AbstractBankIntegrationTest {
 
@@ -43,6 +46,9 @@ class BenchmarkEngineIntegrationTest extends AbstractBankIntegrationTest {
 
     @Autowired
     private SimulatedFraudCheckService fraud;
+
+    @Autowired
+    private LockHoldRecorder lockHolds;
 
     private FaultProperties originalFaults;
     private FraudProperties originalFraud;
@@ -119,6 +125,35 @@ class BenchmarkEngineIntegrationTest extends AbstractBankIntegrationTest {
     }
 
     @Test
+    void twoPhaseRunReportsALockHoldTimeForEveryCommittedTransfer() {
+        TestProperties properties = new TestProperties();
+        properties.transfers = 300;
+        properties.warmupTransfers = 20;
+        RunConfig config = new RunConfig("V4", "baseline", 0.1, 4, 1, 42, 20);
+
+        RunMeasurement measurement = engine(properties.build()).execute(config, "it-v4");
+
+        long completed = measurement.load().count(TransferOutcome.COMPLETED);
+        assertThat(completed).isPositive();
+        assertThat(measurement.lockHoldsMs()).hasSize((int) completed).allSatisfy(ms -> assertThat(ms).isPositive());
+        assertThat(measurement.passedGate()).isTrue();
+        RunResult result = RunResult.from(measurement, "test");
+        assertThat(result.lockHoldMeanMs()).isPositive();
+        assertThat(result.lockHoldP95Ms()).isPositive();
+    }
+
+    @Test
+    void lockHoldTimesAreEmptyForVariantsWithoutTwoPhaseCommit() {
+        TestProperties properties = new TestProperties();
+        properties.transfers = 100;
+        RunMeasurement measurement = engine(properties.build())
+                .execute(new RunConfig("V1", "baseline", 0.0, 2, 1, 42, 20), "it-v1-lock");
+
+        assertThat(measurement.lockHoldsMs()).isEmpty();
+        assertThat(RunResult.from(measurement, "test").lockHoldMeanMs()).isNaN();
+    }
+
+    @Test
     void unknownVariantIsRejectedAtStartup() {
         TestProperties properties = new TestProperties();
         properties.variants = List.of("V9");
@@ -130,6 +165,6 @@ class BenchmarkEngineIntegrationTest extends AbstractBankIntegrationTest {
     }
 
     private BenchmarkEngine engine(BenchmarkProperties properties) {
-        return new BenchmarkEngine(variants, ledger, invariants, faults, fraud, properties, true, 1000, 200);
+        return new BenchmarkEngine(variants, ledger, invariants, faults, fraud, properties, lockHolds, true, 1000, 200, -1);
     }
 }
