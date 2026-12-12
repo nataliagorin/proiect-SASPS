@@ -24,7 +24,8 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
-@TestPropertySource(properties = {"app.recovery.stale-after-ms=1000", "app.recovery.interval-ms=200"})
+@TestPropertySource(properties = {
+        "app.recovery.enabled=true", "app.recovery.stale-after-ms=1000", "app.recovery.interval-ms=200"})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class BenchmarkEngineIntegrationTest extends AbstractBankIntegrationTest {
 

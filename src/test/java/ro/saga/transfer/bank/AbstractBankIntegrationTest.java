@@ -3,11 +3,15 @@ package ro.saga.transfer.bank;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import ro.saga.transfer.config.AlphaBankDataSourceConfig;
 import ro.saga.transfer.config.BetaBankDataSourceConfig;
 
+// Cached test contexts stay alive for the whole run, so a V1 RecoveryJob left on would finalize the PENDING rows of
+// other tests. A test that needs a recovery mechanism switches on its own flag (docs/contracts.md, "Recuperarea").
 @SpringBootTest
+@TestPropertySource(properties = "app.recovery.enabled=false")
 public abstract class AbstractBankIntegrationTest {
 
     private static final String POSTGRES_IMAGE = "postgres:17";
