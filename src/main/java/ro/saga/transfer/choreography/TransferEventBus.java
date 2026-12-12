@@ -27,6 +27,8 @@ public class TransferEventBus implements AutoCloseable {
     public static final String TRANSFER_KEY_MDC = "transferKey";
 
     private static final Logger log = LoggerFactory.getLogger(TransferEventBus.class);
+    private static final int MURMUR3_MULTIPLIER_1 = 0x85ebca6b;
+    private static final int MURMUR3_MULTIPLIER_2 = 0xc2b2ae35;
 
     private final Map<Class<? extends TransferEvent>, List<TransferEventListener<TransferEvent>>> listeners =
             new ConcurrentHashMap<>();
@@ -89,7 +91,20 @@ public class TransferEventBus implements AutoCloseable {
     }
 
     private ExecutorService laneFor(String transferKey) {
-        return lanes.get(Math.floorMod(transferKey.hashCode(), lanes.size()));
+        return lanes.get(laneIndex(transferKey, lanes.size()));
+    }
+
+    // String.hashCode is linear in the characters, so keys that differ only in their last digits ("run-0-17",
+    // "run-1-16") land on correlated lanes and two callers keep queueing behind each other. The murmur3 finalizer
+    // spreads every input bit over the low bits used by the modulo.
+    static int laneIndex(String transferKey, int laneCount) {
+        int hash = transferKey.hashCode();
+        hash ^= hash >>> 16;
+        hash *= MURMUR3_MULTIPLIER_1;
+        hash ^= hash >>> 13;
+        hash *= MURMUR3_MULTIPLIER_2;
+        hash ^= hash >>> 16;
+        return Math.floorMod(hash, laneCount);
     }
 
     private static ExecutorService newLane(int index) {

@@ -133,6 +133,23 @@ class TransferEventBusTest {
         assertThat(interrupted.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
     }
 
+    @Test
+    void keysOfTwoCallersShareALaneNoMoreOftenThanAtRandom() {
+        int lanes = 16;
+        int keysPerCaller = 1_000;
+        // At random two keys share a lane 1 time in 16; the plain String.hashCode gave 1 in 6 at offset 1.
+        long randomShareWithMargin = keysPerCaller / lanes * 3 / 2;
+
+        for (int offset = 0; offset <= 3; offset++) {
+            int callerOffset = offset;
+            long sharedLanes = LongStream.range(0, keysPerCaller)
+                    .filter(index -> TransferEventBus.laneIndex("run-0-" + index, lanes)
+                            == TransferEventBus.laneIndex("run-1-" + (index + callerOffset), lanes))
+                    .count();
+            assertThat(sharedLanes).as("offset %d", offset).isLessThanOrEqualTo(randomShareWithMargin);
+        }
+    }
+
     private <E extends TransferEvent> void relay(Class<E> type, Function<E, TransferEvent> next) {
         bus.subscribe(type, event -> {
             seen.add(type.getSimpleName());
