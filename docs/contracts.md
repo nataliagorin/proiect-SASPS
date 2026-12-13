@@ -37,6 +37,7 @@ Implementările simulate sunt `SimulatedFaultInjector`, `SimulatedFraudCheckServ
 | Totul a mers | `COMPLETED` | `COMPLETED` | `completed(id)` |
 | Fonduri insuficiente, nimic nu s-a schimbat | `REJECTED_INSUFFICIENT_FUNDS` | `FAILED` | `rejectedInsufficientFunds()` |
 | Antifraudă a respins, debitul a fost returnat | `REJECTED_FRAUD` | `COMPENSATED` | `rejectedFraud(id)` |
+| Antifraudă a respins înainte de commit, 2PC | `REJECTED_FRAUD` | `FAILED` | `rejectedFraudBeforeCommit()` |
 | Eroare tehnică, debitul a fost returnat | `COMPENSATED` | `COMPENSATED` | `compensated(id, reason)` |
 | Eroare tehnică înainte de orice efect | `FAILED_TECHNICAL` | `FAILED` | `failedBeforeDebit(reason)` |
 | Eroare tehnică, compensarea nu a reușit încă | `FAILED_TECHNICAL` | `PENDING` (îl preia recuperarea) | `awaitingRecovery(id, reason)` |
@@ -48,9 +49,9 @@ Toate variantele construiesc rezultatul doar prin aceste metode, ca mesajele să
 1. După oprirea sarcinii, suma totală din cele două bănci este egală cu cea inițială (200.000 lei).
 2. Niciun sold negativ.
 3. După ce sistemul se liniștește, niciun transfer nu rămâne `PENDING`.
-4. Aceeași `idempotencyKey` trimisă de două ori are efectul unei singure cereri.
-5. După repornirea aplicației în mijlocul sarcinii, recuperarea aduce sistemul în starea 1–3.
-6. Cu același seed, rezultatele sunt reproductibile.
+4. Aceeași `idempotencyKey` trimisă de două ori are efectul unei singure cereri: a doua cerere primește același rezultat ca prima, cu același id.
+5. După repornirea aplicației în mijlocul sarcinii, recuperarea aduce sistemul în starea 1–3. La 2PC, crash-ul lasă tranzacții pregătite orfane; recuperarea face commit dacă decizia de commit e scrisă, altfel rollback.
+6. Cu același seed, rezultatele sunt reproductibile. Azi se cere per transfer, la un singur apelant: seed-ul e per fir (propunerea de seed per transfer e în discuție).
 
 ## Fereastra de inconsistență
 
@@ -104,6 +105,18 @@ Fiecare variantă cheamă `FaultInjector` în aceleași locuri logice, ca o rat�
 | `DURING_COMPENSATION` | la refund | în compensarea pasului de debit | în handler-ul de compensare | la `ROLLBACK PREPARED` |
 | `AUDIT_FAILURE` | în audit | idem | idem | idem |
 
+Rezultatul așteptat când punctul pică la fiecare încercare, verificat de suita de contract:
+
+| `FaultPoint` | Saga (V1–V3) | 2PC (V4) |
+|---|---|---|
+| `AFTER_DEBIT` | `compensated(id, reason)`, debitul returnat | `failedBeforeDebit(reason)`, banii neatinși |
+| `FRAUD_TIMEOUT` | `compensated(id, reason)`, debitul returnat | `failedBeforeDebit(reason)`, banii neatinși |
+| `AFTER_CREDIT` | `completed(id)`, transferul merge înainte | `failedBeforeDebit(reason)`, banii neatinși |
+| `DURING_COMPENSATION` (cu `AFTER_DEBIT`) | `awaitingRecovery(id, reason)`, recuperarea returnează debitul | `awaitingRecovery(id, reason)`, recuperarea face rollback |
+| `AUDIT_FAILURE` | `completed(id)` | `completed(id)` |
+
+La saga, punctul fără întoarcere e creditul. La 2PC e decizia de commit, scrisă după credit: o eroare înainte de ea nu lasă nimic scris și nicio tranzacție pregătită.
+
 ### Two-Phase Commit
 
 V4 nu lasă rânduri `PENDING`: rândurile se scriu direct `COMPLETED`, la `COMMIT PREPARED`. În locul ferestrei de inconsistență, V4 raportează **timpul de blocare** al fiecărui transfer, de la primul `PREPARE TRANSACTION` până la ultimul `COMMIT PREPARED` (coloanele `lock_hold_*` din CSV).
@@ -123,6 +136,7 @@ Nicio variantă nu intră în campania de măsurători fără suita de contract 
 | `app.recovery.enabled`, `app.recovery.interval-ms`, `app.recovery.stale-after-ms` | varianta V1 | Pornirea, frecvența și pragul jobului de recuperare |
 | `app.orchestration.recovery.enabled` | varianta V2 | Pornirea recuperării V2 (implicit oprită) |
 | `app.choreography.replay.enabled`, `.replay.interval-ms`, `.replay.stale-after-ms` | varianta V3 | Pornirea (implicit oprită), frecvența și pragul reluării V3 |
+| `app.choreography.event-bus.threads`, `.event-bus.shutdown-timeout-ms`, `app.choreography.result-timeout-ms` | varianta V3 | Firele bus-ului de evenimente (implicit 16), cât așteaptă bus-ul la oprire (implicit 5000) și plasa de siguranță pentru rezultat (implicit 2500) |
 | `app.twophase.recovery.enabled` | varianta V4 | Pornirea recuperării tranzacțiilor pregătite (implicit oprită) |
 | `app.web.variant` | `feature/v1-plain-service` | Varianta folosită de `POST /transfers` (implicit `V1`) |
 | `app.benchmark.variants`, `.transfers`, `.warmup-transfers`, `.failure-rates`, `.threads`, `.repetitions`, `.seed`, `.output-dir` | `feature/benchmark` | Matricea de rulare, în `application-benchmark.yml` |
