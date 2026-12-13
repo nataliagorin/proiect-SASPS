@@ -222,10 +222,11 @@ done
 # --- Charts and class graphs ---------------------------------------------------------------------------------------
 
 if ! $SKIP_PLOTS && [[ -f "$RESULTS_DIR/runs.csv" ]]; then
-    log "Charts and summary"
+    log "Charts, summary and code metrics (G9)"
     [[ -x .venv/bin/python ]] || python3 -m venv .venv
     .venv/bin/pip install -q -r analysis/requirements.txt
     .venv/bin/python analysis/plot_m2.py --results "$RESULTS_DIR" || FAILED=1
+    .venv/bin/python analysis/code_metrics.py --results "$RESULTS_DIR" || FAILED=1
 fi
 if command -v dot >/dev/null; then
     log "Class graphs G10"
