@@ -116,6 +116,21 @@ Reguli:
 
 Estimare: 5 rate × 5 thread-uri × 3 repetări = 75 de rulări de 10–30 s, sub o oră.
 
+### Ce rulăm în M2
+
+`scripts/run-m2.sh` pornește câte un JVM pentru fiecare variantă și scenariu, cu un singur flag de recuperare pornit, al variantei măsurate. Flag-urile se citesc o singură dată, la pornirea aplicației, iar toate variantele scriu în aceleași tabele `transfer`, deci două job-uri de recuperare ar finaliza aceleași rânduri. Benchmark-ul verifică la pornire combinația (`RecoverySettings`) și refuză orice altceva. Timpul de așteptare a liniștirii se calculează din setările de recuperare ale variantei măsurate.
+
+| Scenariu | Ce face | Ipoteze |
+|---|---|---|
+| `baseline` | V1–V4 × eșec 0, 5, 10, 20, 30% × 1, 2, 4, 8, 16 thread-uri × 3 repetări | H1, H2, H3 |
+| `contention` | 10 conturi fierbinți (Zipf), eșec 0 și 10%, 8 și 16 thread-uri | H4 |
+| `pool` | pool 5 / 10 / 20 per bancă, 8 și 16 thread-uri | G8 |
+| `latency50/200/500` | Toxiproxy întârzie fiecare răspuns al Beta Bank; 1.000 de transferuri, 8 thread-uri | sensibilitate |
+| `outage` | Beta Bank tăiată la 2 s după pornirea sarcinii, timp de 10 s; eșantionare la 50 ms | G7, H4 |
+| `crash` | `kill -9` pe JVM-ul cu sarcina, apoi un JVM `recovery-only` măsoară timpul până la I1–I3 | H7 parțial |
+
+`--quick` rulează același lanț cu 1.000 de transferuri și o repetare, ca verificare în ~20 de minute.
+
 ## Grafice
 
 | ID | Grafic | Milestone |
@@ -137,6 +152,11 @@ Estimare: 5 rate × 5 thread-uri × 3 repetări = 75 de rulări de 10–30 s, su
 Toate graficele au bare de eroare din repetări. Se generează cu `analysis/plot_m1.py` (pandas + matplotlib) din `results/`.
 
 ## Limite cunoscute
+
+- V3 rulează pașii pe thread-urile event bus-ului, nu pe `benchmark-N`; erorile injectate se repetă exact doar la un thread. La mai multe thread-uri, regula I6 ține statistic.
+- V4 nu are rânduri `PENDING`: în locul ferestrei de inconsistență raportăm timpul de blocare (`lock_hold_*`), măsurat în aplicație.
+- Metricile de cod (G9) sunt calculate de `analysis/code_metrics.py`, în Python, pe sursă: o aproximare a CK/PMD, aleasă pentru că acele unelte nu citesc sigur Java 25. Cuplarea se numără pe fișier, nu pe clasă.
+- `latency` adaugă întârzierea la fiecare răspuns al bazei, deci la fiecare instrucțiune SQL, nu o dată pe transfer.
 
 - Un singur laptop, Postgres local fără latență reală de rețea.
 - JIT și GC influențează primele secunde, de aceea există warmup.

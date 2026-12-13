@@ -1,0 +1,5 @@
+variant,package,classes,loc,methods,cc_mean,cc_max,cbo_mean,tool
+V1,plain,2,295,12,5.25,13,10.0,python
+V2,orchestration,22,795,97,1.56,13,5.55,python
+V3,choreography,25,784,63,1.97,7,5.08,python
+V4,twophase,6,304,17,2.88,16,5.8,python

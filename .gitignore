@@ -36,8 +36,13 @@ desktop.ini
 .env
 *.local
 
-# Benchmark output (scripts/run-m1.sh) and the Python environment of analysis/
-results/
+# Benchmark output. The summaries, CSVs, environment and charts of each milestone are versioned
+# (results/m1, results/m2); raw data, logs and ad-hoc runs stay local.
+results/*
+!results/m1/
+!results/m2/
+results/*/raw/
+results/*/logs/
 results.*/
 .venv/
 __pycache__/
