@@ -2,7 +2,9 @@ package ro.saga.transfer.benchmark;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import ro.saga.transfer.bank.InvariantChecker;
@@ -20,6 +22,7 @@ import ro.saga.transfer.twophase.LockHoldRecorder;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,19 +34,56 @@ public class BenchmarkEngine {
     private static final Logger log = LoggerFactory.getLogger(BenchmarkEngine.class);
     private static final Duration QUIESCENCE_POLL = Duration.ofMillis(100);
 
-    private final Map<String, TransferService> variants;
-    private final LedgerService ledger;
-    private final InvariantChecker invariantChecker;
-    private final SimulatedFaultInjector faults;
-    private final SimulatedFraudCheckService fraud;
-    private final BenchmarkProperties properties;
-    private final WorkloadGenerator workload;
+    private Map<String, TransferService> variants;
+    private LedgerService ledger;
+    private InvariantChecker invariantChecker;
+    private SimulatedFaultInjector faults;
+    private SimulatedFraudCheckService fraud;
+    private BenchmarkProperties properties;
+    private WorkloadGenerator workload;
     private final LoadExecutor executor = new LoadExecutor();
     private final Duration quiescenceBound;
-    private final Set<FaultPoint> faultPoints;
-    private final FraudProperties fraudProperties;
-    private final LockHoldRecorder lockHolds;
+    private final Map<String, Duration> quiescenceBounds;
+    private Set<FaultPoint> faultPoints;
+    private FraudProperties fraudProperties;
+    private LockHoldRecorder lockHolds;
 
+    /**
+     * Spring: the quiescence bound of each variant follows that variant's own recovery settings, and the
+     * recovery flags must match the measured variants ({@link RecoverySettings#requireConsistent}).
+     */
+    @Autowired
+    public BenchmarkEngine(
+            Map<String, TransferService> variants,
+            LedgerService ledger,
+            InvariantChecker invariantChecker,
+            SimulatedFaultInjector faults,
+            SimulatedFraudCheckService fraud,
+            BenchmarkProperties properties,
+            LockHoldRecorder lockHolds,
+            Environment environment) {
+        this(variants, ledger, invariantChecker, faults, fraud, properties, lockHolds,
+                RecoverySettings.from(environment),
+                environment.getProperty("app.benchmark.quiescence-timeout-ms", Long.class, -1L));
+    }
+
+    BenchmarkEngine(
+            Map<String, TransferService> variants,
+            LedgerService ledger,
+            InvariantChecker invariantChecker,
+            SimulatedFaultInjector faults,
+            SimulatedFraudCheckService fraud,
+            BenchmarkProperties properties,
+            LockHoldRecorder lockHolds,
+            RecoverySettings recovery,
+            long quiescenceTimeoutMs) {
+        this(variants, ledger, invariantChecker, faults, fraud, properties, lockHolds,
+                boundsFor(properties.variants(), recovery, quiescenceTimeoutMs));
+        recovery.requireConsistent(properties.variants());
+        quiescenceBounds.forEach((variant, bound) -> log.info("{}: waits at most {} for quiescence", variant, bound));
+    }
+
+    /** Tests and M1 callers: one bound for every variant, from the V1 recovery settings. */
     public BenchmarkEngine(
             Map<String, TransferService> variants,
             LedgerService ledger,
@@ -56,6 +96,52 @@ public class BenchmarkEngine {
             @Value("${app.recovery.stale-after-ms:5000}") long staleAfterMs,
             @Value("${app.recovery.interval-ms:1000}") long recoveryIntervalMs,
             @Value("${app.benchmark.quiescence-timeout-ms:-1}") long quiescenceTimeoutMs) {
+        initialize(variants, ledger, invariantChecker, faults, fraud, properties, lockHolds);
+        // Each variant recovers differently; without an explicit timeout the bound follows the V1 RecoveryJob.
+        this.quiescenceBound = quiescenceTimeoutMs >= 0
+                ? Duration.ofMillis(quiescenceTimeoutMs)
+                : QuiescenceAwaiter.recoveryBound(recoveryEnabled, staleAfterMs, recoveryIntervalMs);
+        this.quiescenceBounds = Map.of();
+    }
+
+    private BenchmarkEngine(
+            Map<String, TransferService> variants,
+            LedgerService ledger,
+            InvariantChecker invariantChecker,
+            SimulatedFaultInjector faults,
+            SimulatedFraudCheckService fraud,
+            BenchmarkProperties properties,
+            LockHoldRecorder lockHolds,
+            Map<String, Duration> quiescenceBounds) {
+        initialize(variants, ledger, invariantChecker, faults, fraud, properties, lockHolds);
+        this.quiescenceBound = Duration.ZERO;
+        this.quiescenceBounds = Map.copyOf(quiescenceBounds);
+    }
+
+    private static Map<String, Duration> boundsFor(
+            List<String> measured, RecoverySettings recovery, long quiescenceTimeoutMs) {
+        Map<String, Duration> bounds = new HashMap<>();
+        for (String variant : measured) {
+            bounds.put(variant, quiescenceTimeoutMs >= 0
+                    ? Duration.ofMillis(quiescenceTimeoutMs)
+                    : recovery.of(variant).map(RecoverySettings.Recovery::quiescenceBound).orElse(Duration.ZERO));
+        }
+        return bounds;
+    }
+
+    /** The longest the engine waits for no PENDING row after a run of {@code variant}. */
+    public Duration quiescenceBound(String variant) {
+        return quiescenceBounds.getOrDefault(variant, quiescenceBound);
+    }
+
+    private void initialize(
+            Map<String, TransferService> variants,
+            LedgerService ledger,
+            InvariantChecker invariantChecker,
+            SimulatedFaultInjector faults,
+            SimulatedFraudCheckService fraud,
+            BenchmarkProperties properties,
+            LockHoldRecorder lockHolds) {
         for (String variant : properties.variants()) {
             if (!variants.containsKey(variant)) {
                 throw new IllegalArgumentException(
@@ -71,10 +157,6 @@ public class BenchmarkEngine {
         this.properties = properties;
         this.workload = new WorkloadGenerator(properties);
         this.lockHolds = lockHolds;
-        // Each variant recovers differently; without an explicit timeout the bound follows the V1 RecoveryJob.
-        this.quiescenceBound = quiescenceTimeoutMs >= 0
-                ? Duration.ofMillis(quiescenceTimeoutMs)
-                : QuiescenceAwaiter.recoveryBound(recoveryEnabled, staleAfterMs, recoveryIntervalMs);
         // The points and the fraud rule come from app.fault.points and app.fraud.*; only the rate varies.
         this.faultPoints = faults.properties().points();
         this.fraudProperties = fraud.properties();
@@ -82,8 +164,8 @@ public class BenchmarkEngine {
 
     public RunMeasurement execute(RunConfig config, String runId) {
         TransferService service = variants.get(config.variant());
-        QuiescenceAwaiter quiescence = new QuiescenceAwaiter(ledger::countPendingTransfers, quiescenceBound,
-                QUIESCENCE_POLL);
+        Duration bound = quiescenceBound(config.variant());
+        QuiescenceAwaiter quiescence = new QuiescenceAwaiter(ledger::countPendingTransfers, bound, QUIESCENCE_POLL);
 
         if (properties.warmupTransfers() > 0) {
             configureFaults(config);
@@ -92,7 +174,7 @@ public class BenchmarkEngine {
                     properties.warmupTransfers(), "warmup-" + runId));
             long left = quiescence.await();
             if (left > 0) {
-                log.warn("{}: {} warmup transfers still PENDING after {}", runId, left, quiescenceBound);
+                log.warn("{}: {} warmup transfers still PENDING after {}", runId, left, bound);
             }
         }
 
