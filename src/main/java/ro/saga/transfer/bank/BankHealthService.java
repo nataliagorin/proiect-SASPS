@@ -14,6 +14,8 @@ import java.util.Map;
 @Service
 public class BankHealthService {
 
+    private static final int VALIDATION_TIMEOUT_SECONDS = 2;
+
     private final Map<String, DataSource> dataSourcesByBankName;
 
     public BankHealthService(
@@ -31,10 +33,13 @@ public class BankHealthService {
         return BanksHealth.of(healthByBankName);
     }
 
-    // The pool validates every connection before handing it out, so obtaining one proves the bank is reachable.
+    // The pool skips validation for a connection used in the last moments, so a bank that has just gone down could
+    // still look reachable: the connection is checked against the database itself.
     private BankHealth check(DataSource dataSource) {
-        try (Connection ignored = dataSource.getConnection()) {
-            return BankHealth.up();
+        try (Connection connection = dataSource.getConnection()) {
+            return connection.isValid(VALIDATION_TIMEOUT_SECONDS)
+                    ? BankHealth.up()
+                    : BankHealth.down("No answer within " + VALIDATION_TIMEOUT_SECONDS + " s");
         } catch (SQLException exception) {
             return BankHealth.down(exception.getMessage());
         }
