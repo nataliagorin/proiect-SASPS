@@ -231,7 +231,7 @@ done
 
 if ! $SKIP_PLOTS && [[ -f "$RESULTS_DIR/runs.csv" ]]; then
     log "Charts, summary and code metrics (G9)"
-    [[ -x .venv/bin/python ]] || python3 -m venv .venv
+    .venv/bin/pip --version >/dev/null 2>&1 || python3 -m venv --clear .venv
     .venv/bin/pip install -q -r analysis/requirements.txt
     .venv/bin/python analysis/plot_m2.py --results "$RESULTS_DIR" || FAILED=1
     .venv/bin/python analysis/code_metrics.py --results "$RESULTS_DIR" || FAILED=1
