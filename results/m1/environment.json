@@ -1,0 +1,14 @@
+{
+  "date": "2026-11-15T12:37:13.773122371Z",
+  "git_sha": "d8aaee8",
+  "os": "Linux 7.0.0-42-generic",
+  "arch": "amd64",
+  "cpu": "13th Gen Intel(R) Core(TM) i9-13900HX",
+  "cores": 32,
+  "ram_bytes": 33438670848,
+  "jvm": "OpenJDK 64-Bit Server VM 25.0.5.0.3+1-1-24.04.1-Ubuntu",
+  "jvm_vendor": "Ubuntu",
+  "jvm_flags": ["-Xms2g", "-Xmx2g", "-XX:+AlwaysPreTouch"],
+  "max_heap_bytes": 2147483648,
+  "docker": "29.9.1"
+}
