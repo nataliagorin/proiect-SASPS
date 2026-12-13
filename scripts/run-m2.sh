@@ -2,6 +2,7 @@
 # Runs the M2 measurement campaign (docs/experiments.md) on every variant and writes everything to results/m2/.
 #
 #   scripts/run-m2.sh                     full campaign, several hours: run it overnight
+#   scripts/run-m2.sh --compact           every scenario, smaller: about 1.5 hours
 #   scripts/run-m2.sh --quick             few transfers, 1 repetition: checks the pipeline in ~20 minutes
 #   scripts/run-m2.sh --variants "V2 V4"  only some variants
 #   scripts/run-m2.sh --scenarios "baseline outage"
@@ -23,6 +24,7 @@ ALL_SCENARIOS="baseline contention pool latency outage crash"
 SCENARIOS="$ALL_SCENARIOS"
 VARIANTS="V1 V2 V3 V4"
 QUICK=false
+COMPACT=false
 SKIP_BUILD=false
 SKIP_PLOTS=false
 KEEP=false
@@ -32,12 +34,13 @@ HEAP="${BENCHMARK_HEAP:-2g}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --quick) QUICK=true ;;
+        --compact) COMPACT=true ;;
         --skip-build) SKIP_BUILD=true ;;
         --skip-plots) SKIP_PLOTS=true ;;
         --keep) KEEP=true ;;
         --scenarios) SCENARIOS="$2"; shift ;;
         --variants) VARIANTS="$2"; shift ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
     shift
@@ -68,12 +71,16 @@ if ! git diff --quiet HEAD -- src pom.xml; then
 fi
 DOCKER_VERSION=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)
 
+# CONTENTION_TRANSFERS stays small: under contention V4 waits on cross-bank locks and runs ~10x slower.
 if $QUICK; then
     TRANSFERS=1000; WARMUP=100; REPETITIONS=1; SLOW_TRANSFERS=200; OUTAGE_TRANSFERS=1500; LATENCY_REPS=1; CRASH_REPS=1
-    RATES=0.0,0.1,0.3; THREADS=1,8,16
+    CONTENTION_TRANSFERS=1000; RATES=0.0,0.1,0.3; THREADS=1,8,16
+elif $COMPACT; then
+    TRANSFERS=3000; WARMUP=100; REPETITIONS=2; SLOW_TRANSFERS=300; OUTAGE_TRANSFERS=3000; LATENCY_REPS=1; CRASH_REPS=2
+    CONTENTION_TRANSFERS=1000; RATES=0.0,0.1,0.2,0.3; THREADS=1,4,8,16
 else
     TRANSFERS=10000; WARMUP=200; REPETITIONS=3; SLOW_TRANSFERS=1000; OUTAGE_TRANSFERS=3000; LATENCY_REPS=2; CRASH_REPS=3
-    RATES=0.0,0.05,0.1,0.2,0.3; THREADS=1,2,4,8,16
+    CONTENTION_TRANSFERS=3000; RATES=0.0,0.05,0.1,0.2,0.3; THREADS=1,2,4,8,16
 fi
 
 # --- Databases, Toxiproxy and build --------------------------------------------------------------------------------
@@ -179,7 +186,8 @@ for scenario in $SCENARIOS; do
                 ;;
             contention)
                 # H4: 10 hot accounts, Zipf-weighted.
-                benchmark contention "$variant" benchmark --app.benchmark.scenario=contention \
+                TRANSFERS_OVERRIDE=$CONTENTION_TRANSFERS \
+                    benchmark contention "$variant" benchmark --app.benchmark.scenario=contention \
                     --app.benchmark.distribution=zipf --app.benchmark.hot-accounts=10 \
                     --app.benchmark.failure-rates=0.0,0.1 --app.benchmark.threads=8,16
                 ;;

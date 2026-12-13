@@ -145,7 +145,11 @@ Nicio variantă nu intră în campania de măsurători fără suita de contract 
 | `app.benchmark.min-amount`, `.max-amount` | `feature/benchmark` | Sumele transferurilor, în lei întregi (implicit 1–50) |
 | `app.benchmark.sample-interval-ms` | `feature/benchmark` | Intervalul de eșantionare a banilor în zbor (implicit 100) |
 | `app.benchmark.git-sha`, `.docker-version` | `feature/benchmark` | Date de mediu primite de la `scripts/run-m1.sh`, scrise în CSV și `environment.json` |
-| `app.benchmark.quiescence-timeout-ms` | benchmark-ul M2 | Cât așteaptă benchmark-ul să nu mai rămână nimic `PENDING`; setat per variantă, pentru că recuperarea diferă |
+| `app.benchmark.quiescence-timeout-ms` | benchmark-ul M2 | Cât așteaptă benchmark-ul să nu mai rămână nimic `PENDING`; implicit `2 × stale-after-ms + interval-ms` din setările variantei măsurate (`RecoverySettings`); o valoare explicită are prioritate |
+| `app.benchmark.mode` | benchmark-ul M2 | `measure` (implicit) sau `recovery-only`: a doua jumătate a scenariului `crash`, fără reset, măsoară recuperarea variantei |
+| `app.benchmark.chaos.latency-proxy`, `.latency-ms` | benchmark-ul M2 | Întârziere Toxiproxy pe toate răspunsurile unei bănci (`beta_bank`), pe toată rularea; doar cu profilul `chaos` |
+| `app.benchmark.chaos.outage-proxy`, `.outage-start-ms`, `.outage-duration-ms` | benchmark-ul M2 | Banca tăiată la `start` după pornirea sarcinii, pentru `duration`; doar cu profilul `chaos` |
+| `app.benchmark.chaos.toxiproxy-url` | benchmark-ul M2 | API-ul Toxiproxy (implicit `http://localhost:8474`) |
 
 ## Schema CSV a benchmark-ului
 
@@ -172,5 +176,16 @@ Datele brute se salvează separat în `results/raw/`, iar p95 se calculează pe 
 | `raw/<run_id>.csv` | `thread, sequence, outcome, latency_ms`: fiecare transfer măsurat |
 | `raw/<run_id>-windows.csv` | `window_ms`: fereastra de inconsistență a fiecărui transfer finalizat |
 | `raw/<run_id>-inflight.csv` | `elapsed_ms, total_money, inflight_money`: eșantioanele luate în timpul rulării |
+| `raw/<run_id>-events.csv` | `elapsed_ms, event`: evenimentele de rețea (`latency_on`, `outage_start`, `outage_end`), doar în scenariile `latency*` și `outage` |
+
+Scenariul `crash` scrie un fișier separat, `recovery.csv`, un rând pe verificare (`runs.csv` rămâne neschimbat):
+
+```
+run_id, git_sha, timestamp, variant, scenario,
+pending_at_start, inflight_money_at_start, money_missing_at_start,
+time_to_consistency_ms, pending_left, money_lost, negative_balances
+```
+
+`time_to_consistency_ms` e gol dacă recuperarea nu a terminat în timpul de așteptare; o astfel de verificare pică poarta.
 
 `run_id` are forma `<campanie>-<variantă>-<scenariu>-f<rată>-t<thread-uri>-p<pool>-rep<n>`, de exemplu `20261115T120000-V1-baseline-f0.10-t8-p10-rep2`.
