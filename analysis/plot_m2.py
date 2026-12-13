@@ -279,6 +279,7 @@ def plot_g8_contention_latency(runs, out):
                            edgecolor="white", label=label if i == 0 else None)
         ax.set_xticks(range(len(variants)), [NAMES.get(v, v) for v in variants])
         ax.set_ylabel("Throughput (transfers/s)")
+        ax.set_ylim(bottom=0)
         ax.set_title(f"Contention (H4) · {threads} threads, 0% failures")
         ax.legend(loc="upper right")
         written += save(fig, out, "contention")
