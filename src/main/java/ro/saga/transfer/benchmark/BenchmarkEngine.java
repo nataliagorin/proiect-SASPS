@@ -47,6 +47,7 @@ public class BenchmarkEngine {
     private Set<FaultPoint> faultPoints;
     private FraudProperties fraudProperties;
     private LockHoldRecorder lockHolds;
+    private ChaosController chaos;
 
     /**
      * Spring: the quiescence bound of each variant follows that variant's own recovery settings, and the
@@ -129,6 +130,12 @@ public class BenchmarkEngine {
         return bounds;
     }
 
+    /** Network faults of the outage and latency scenarios; none unless the benchmark profile provides them. */
+    @Autowired(required = false)
+    public void setChaos(ChaosController chaos) {
+        this.chaos = chaos;
+    }
+
     /** The longest the engine waits for no PENDING row after a run of {@code variant}. */
     public Duration quiescenceBound(String variant) {
         return quiescenceBounds.getOrDefault(variant, quiescenceBound);
@@ -189,16 +196,25 @@ public class BenchmarkEngine {
                 Duration.ofMillis(properties.sampleIntervalMs()));
 
         Instant startedAt = Instant.now();
+        if (chaos != null) {
+            chaos.beforeLoad(runId);
+        }
         sampler.start();
         LoadExecutor.LoadResult load;
         long pendingLeft;
         List<InFlightSampler.Sample> samples;
         try {
             load = executor.run(service, transfers);
+            if (chaos != null) {
+                chaos.awaitOutageEnd();
+            }
             pendingLeft = quiescence.await();
         } finally {
-            // Sampling continues through quiescence, so G4 shows how the leftovers are resolved.
+            // Sampling continues through quiescence, so G4 and G7 show how the leftovers are resolved.
             samples = sampler.stop();
+            if (chaos != null) {
+                chaos.afterRun(runId);
+            }
         }
         InvariantReport report = invariantChecker.check();
         List<Double> windows = ledger.inconsistencyWindowsMillis();
