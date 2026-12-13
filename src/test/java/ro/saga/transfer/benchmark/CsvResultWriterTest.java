@@ -82,11 +82,25 @@ class CsvResultWriterTest {
         assertThat(cells[CsvResultWriter.HEADER.indexOf("throughput_tps")]).isEqualTo("50.00");
     }
 
+    @Test
+    void lockHoldColumnsAreWrittenWhenMeasured() {
+        String[] cells = CsvResultWriter.row(result("run-1", 12.5, 3.25, 7.5)).split(",", -1);
+
+        assertThat(cells[CsvResultWriter.HEADER.indexOf("lock_hold_mean_ms")]).isEqualTo("3.250");
+        assertThat(cells[CsvResultWriter.HEADER.indexOf("lock_hold_p95_ms")]).isEqualTo("7.500");
+        assertThat(CsvResultWriter.row(result("run-2", 12.5)).split(",", -1)[CsvResultWriter.HEADER.indexOf("lock_hold_p95_ms")])
+                .isEmpty();
+    }
+
     static RunResult result(String runId, double p95) {
+        return result(runId, p95, Double.NaN, Double.NaN);
+    }
+
+    static RunResult result(String runId, double p95, double lockHoldMean, double lockHoldP95) {
         return new RunResult(runId, "abc1234", Instant.parse("2026-11-15T10:00:00Z"), "V1", "baseline", 1, 42, 0.1,
                 4, 10, 100, 90, 1, 2, 3, 4, 0,
                 new BigDecimal("200000.00"), new BigDecimal("200000.00"), new BigDecimal("0.00"),
                 Double.NaN, Double.NaN, new BigDecimal("75.00"),
-                5.0, 4.0, p95, 20.0, 2.0, 50.0);
+                5.0, 4.0, p95, 20.0, 2.0, 50.0, lockHoldMean, lockHoldP95);
     }
 }

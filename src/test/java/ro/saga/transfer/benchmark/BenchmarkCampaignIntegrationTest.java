@@ -13,6 +13,7 @@ import ro.saga.transfer.common.TransferService;
 import ro.saga.transfer.fault.FaultProperties;
 import ro.saga.transfer.fault.SimulatedFaultInjector;
 import ro.saga.transfer.fraud.SimulatedFraudCheckService;
+import ro.saga.transfer.twophase.LockHoldRecorder;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -63,7 +64,7 @@ class BenchmarkCampaignIntegrationTest extends AbstractBankIntegrationTest {
         properties.threads = List.of(1, 4);
         properties.sampleIntervalMs = 20;
         BenchmarkProperties built = properties.build();
-        BenchmarkEngine engine = new BenchmarkEngine(variants, ledger, invariants, faults, fraud, built, true, 1000, 200);
+        BenchmarkEngine engine = new BenchmarkEngine(variants, ledger, invariants, faults, fraud, built, new LockHoldRecorder(), true, 1000, 200, -1);
         BenchmarkOutput benchmarkOutput = new BenchmarkOutput(built, output);
 
         BenchmarkCampaign.Summary summary = new BenchmarkCampaign(engine, benchmarkOutput, built, 20).run();

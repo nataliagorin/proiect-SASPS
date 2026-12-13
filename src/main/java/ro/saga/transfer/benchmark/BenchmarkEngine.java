@@ -15,6 +15,7 @@ import ro.saga.transfer.fault.FaultProperties;
 import ro.saga.transfer.fault.SimulatedFaultInjector;
 import ro.saga.transfer.fraud.FraudProperties;
 import ro.saga.transfer.fraud.SimulatedFraudCheckService;
+import ro.saga.transfer.twophase.LockHoldRecorder;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -41,6 +42,7 @@ public class BenchmarkEngine {
     private final Duration quiescenceBound;
     private final Set<FaultPoint> faultPoints;
     private final FraudProperties fraudProperties;
+    private final LockHoldRecorder lockHolds;
 
     public BenchmarkEngine(
             Map<String, TransferService> variants,
@@ -49,9 +51,11 @@ public class BenchmarkEngine {
             SimulatedFaultInjector faults,
             SimulatedFraudCheckService fraud,
             BenchmarkProperties properties,
+            LockHoldRecorder lockHolds,
             @Value("${app.recovery.enabled:true}") boolean recoveryEnabled,
             @Value("${app.recovery.stale-after-ms:5000}") long staleAfterMs,
-            @Value("${app.recovery.interval-ms:1000}") long recoveryIntervalMs) {
+            @Value("${app.recovery.interval-ms:1000}") long recoveryIntervalMs,
+            @Value("${app.benchmark.quiescence-timeout-ms:-1}") long quiescenceTimeoutMs) {
         for (String variant : properties.variants()) {
             if (!variants.containsKey(variant)) {
                 throw new IllegalArgumentException(
@@ -66,7 +70,11 @@ public class BenchmarkEngine {
         this.fraud = fraud;
         this.properties = properties;
         this.workload = new WorkloadGenerator(properties);
-        this.quiescenceBound = QuiescenceAwaiter.recoveryBound(recoveryEnabled, staleAfterMs, recoveryIntervalMs);
+        this.lockHolds = lockHolds;
+        // Each variant recovers differently; without an explicit timeout the bound follows the V1 RecoveryJob.
+        this.quiescenceBound = quiescenceTimeoutMs >= 0
+                ? Duration.ofMillis(quiescenceTimeoutMs)
+                : QuiescenceAwaiter.recoveryBound(recoveryEnabled, staleAfterMs, recoveryIntervalMs);
         // The points and the fraud rule come from app.fault.points and app.fraud.*; only the rate varies.
         this.faultPoints = faults.properties().points();
         this.fraudProperties = fraud.properties();
@@ -89,6 +97,7 @@ public class BenchmarkEngine {
         }
 
         ledger.resetData();
+        lockHolds.drainMillis();
         // A new FaultProperties object restarts every thread's fault sequence, so the run is reproducible.
         configureFaults(config);
         List<List<TransferRequest>> transfers = workload.generate(config.seed(), config.repetition(),
@@ -111,7 +120,8 @@ public class BenchmarkEngine {
         }
         InvariantReport report = invariantChecker.check();
         List<Double> windows = ledger.inconsistencyWindowsMillis();
-        return new RunMeasurement(config, runId, startedAt, load, samples, moneyBefore, report, windows, pendingLeft);
+        return new RunMeasurement(config, runId, startedAt, load, samples, moneyBefore, report, windows,
+                lockHolds.drainMillis(), pendingLeft);
     }
 
     private void configureFaults(RunConfig config) {

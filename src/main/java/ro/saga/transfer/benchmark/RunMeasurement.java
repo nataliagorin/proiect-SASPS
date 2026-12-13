@@ -15,6 +15,7 @@ public record RunMeasurement(
         BigDecimal moneyBefore,
         InvariantReport invariants,
         List<Double> inconsistencyWindowsMs,
+        List<Double> lockHoldsMs,
         long pendingLeft) {
 
     public boolean passedGate() {

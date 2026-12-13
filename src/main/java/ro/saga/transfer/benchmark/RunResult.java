@@ -34,13 +34,16 @@ public record RunResult(
         double latencyP95Ms,
         double latencyP99Ms,
         double durationS,
-        double throughputTps) {
+        double throughputTps,
+        double lockHoldMeanMs,
+        double lockHoldP95Ms) {
 
     public static RunResult from(RunMeasurement m, String gitSha) {
         RunConfig config = m.config();
         LoadExecutor.LoadResult load = m.load();
         double[] latencies = Statistics.sortedMillis(load.latenciesNanos());
         double[] windows = Statistics.sorted(m.inconsistencyWindowsMs());
+        double[] lockHolds = Statistics.sorted(m.lockHoldsMs());
         double durationS = load.durationNanos() / 1e9;
         return new RunResult(
                 m.runId(),
@@ -71,6 +74,8 @@ public record RunResult(
                 Statistics.percentile(latencies, 95),
                 Statistics.percentile(latencies, 99),
                 durationS,
-                durationS > 0 ? load.transfers() / durationS : Double.NaN);
+                durationS > 0 ? load.transfers() / durationS : Double.NaN,
+                Statistics.mean(lockHolds),
+                Statistics.percentile(lockHolds, 95));
     }
 }
